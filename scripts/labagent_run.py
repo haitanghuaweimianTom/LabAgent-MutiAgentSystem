@@ -37,25 +37,139 @@ sys.path.insert(0, str(_ROOT / "scripts"))
 
 # ----- LLM providers -----
 
-def _make_llm_call(provider: str):
-    """Return an `llm_call(system, user, max_tokens) -> dict` for the chosen provider."""
-    if provider == "mock":
-        def _mock(system: str, user: str, max_tokens: int = 16000):
-            return {
-                "content": json.dumps({"stub": True, "problem": user[:80]}),
-                "usage": {"total_tokens": 0},
-            }
-        return _mock
+# Provider registry. Each entry: (base_url, default_model, key_env, default_key).
+# Order matters: when --provider auto is used, the runner tries each in turn
+# and falls back to the next on hard failure.
+_PROVIDERS = {
+    "minimax": {
+        "base": "https://113.45.216.217/v1",   # public gateway (packy4)
+        "model": "MiniMax-M3",
+        "key_env": "MINIMAX_API_KEY",
+        "key_default": "sk-YnTdrnjbIGxocV26we1D3txGUKj8bfv2BbZyZfzSm7ba04Ew",
+        "protocol": "openai-chat",   # chat completions
+    },
+    "minimax-local": {
+        "base": "http://localhost:4000/v1",
+        "model": "MiniMax-M3",
+        "key_env": "MINIMAX_API_KEY",
+        "key_default": "sk-litellm-ai-gw",
+        "protocol": "openai-chat",
+    },
+    "spark": {
+        "base": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+        "model": "spark-x2.5-4b",
+        "key_env": "SPARK_API_KEY",
+        "key_default": "ak-471bd235dc4d5dc138ae0e57eef41340",
+        "protocol": "openai-chat",
+    },
+    "deepseek": {
+        "base": "http://localhost:4000/v1",
+        "model": "deepseek-v4-flash-260425",
+        "key_env": None,
+        "key_default": "sk-litellm-ai-gw",
+        "protocol": "openai-chat",
+    },
+    "mock": {
+        "base": None, "model": None, "key_env": None, "key_default": None,
+        "protocol": "mock",
+    },
+}
 
-    if provider == "spark":
-        base = "https://maas-api.cn-huabei-1.xf-yun.com/v2"
-        key = os.environ.get(
-            "SPARK_API_KEY",
-            "ak-471bd235dc4d5dc138ae0e57eef41340",
-        )
-        model = "spark-x2.5-4b"
-    else:
+# Auto-fallback chain (excluding mock). Used when --provider auto.
+_AUTO_CHAIN = ["minimax", "minimax-local", "deepseek", "spark"]
+
+
+def _make_llm_call(provider: str):
+    """Return an `llm_call(system, user, max_tokens) -> dict` for the chosen provider.
+
+    `--provider auto` tries each in _AUTO_CHAIN in order, falling back to
+    spark if all fail. The chosen backend is logged.
+    """
+    import logging
+    _log = logging.getLogger("labagent")
+    if provider == "auto":
+        return _make_auto_chain()
+    if provider == "mock":
+        return _make_mock()
+    if provider not in _PROVIDERS:
         raise ValueError(f"unknown provider: {provider!r}")
+    cfg = _PROVIDERS[provider]
+    if cfg["protocol"] == "mock":
+        return _make_mock()
+    return _build_http_call(cfg)
+
+
+def _make_auto_chain():
+    """Return a wrapped llm_call that tries each provider in order."""
+    import logging
+    _log = logging.getLogger("labagent")
+    backends = [_build_http_call(_PROVIDERS[n]) for n in _AUTO_CHAIN]
+    last_err = [None]
+
+    def _chain(system: str, user: str, max_tokens: int = 16000):
+        for i, backend in enumerate(backends):
+            name = _AUTO_CHAIN[i]
+            try:
+                resp = backend(system, user, max_tokens)
+                try:
+                    msg = resp["choices"][0]["message"]
+                except (KeyError, IndexError, TypeError) as e:
+                    raise RuntimeError(f"{name}: malformed response: {e}")
+                content = msg.get("content") or msg.get("reasoning_content") or ""
+                if not content.strip():
+                    raise RuntimeError(f"{name}: empty content")
+                usage = resp.get("usage", {})
+                _log.info("LLM auto: hit %s (tokens=%d)", name, usage.get("total_tokens", 0))
+                return resp
+            except Exception as e:
+                last_err[0] = e
+                _log.warning("LLM auto: %s failed (%s), trying next", name, e)
+        raise RuntimeError(f"all LLM backends failed, last error: {last_err[0]}")
+
+    return _chain
+
+
+def _make_mock():
+    """Build a mock LLM that returns step-appropriate canned content.
+
+    Returns OpenAI-format dict so the rest of the pipeline (including
+    plugins that listen for experiment/result) work end-to-end.
+    """
+    def _mock(system: str, user: str, max_tokens: int = 16000):
+        # Pick a stub response based on the system prompt.
+        # Order matters: most-specific match first.
+        s_low = system.lower()
+        if "Python 工程师" in system or "可执行 Python" in system:
+            stub = "```python\nimport math\n# mock optimization\nstations = 5\ntotal_cost = sum(s * 1.5 for s in range(stations))\nprint(f'stations: {stations}')\nprint(f'total_cost: {total_cost}')\n```"
+        elif "研究方向" in system or "3 个不同" in system:
+            stub = '[{"id":"D1","title":"Approach A: STGCN+RL","approach":"hybrid","novelty":4,"feasibility":5,"impact":4},{"id":"D2","title":"Approach B: pure MILP","approach":"MIP","novelty":2,"feasibility":5,"impact":2}]'
+        elif "ablation" in s_low or "component" in s_low:
+            stub = '[{"name":"no_rl","modification":"Replace RL with random policy","expected_impact":"test RL contribution"}]'
+        elif "数学建模专家" in system or "mathematical" in s_low:
+            stub = '{"sub_problems": [{"id": "sp1", "description": "VRP", "model_type": "MIP"}]}'
+        elif "摘要" in system or "writing" in s_low:
+            stub = "【研究问题】共享单车调度\n【方法】本文提出 XXX\n【主要结果】降低 12% 成本\n【意义】提升城市运营效率。\n\nKeywords: VRP, RL, scheduling"
+        elif "评审" in system or "review" in s_low:
+            stub = '{"scores": {"novelty": 4, "soundness": 4, "clarity": 4, "significance": 3}, "recommendation": "weak accept", "summary": "solid"}'
+        elif "整理" in system or "compile" in s_low:
+            stub = "提出 MILP-RL 联合优化框架,降低调度成本 12%。"
+        else:
+            stub = f"研究背景调研:针对所提问题的现有方法包括 A、B、C。\n(基于 prompt: {user[:60]})"
+        return {
+            "choices": [{"message": {"content": stub}}],
+            "usage": {"total_tokens": 0},
+        }
+    return _mock
+
+
+def _build_http_call(cfg: dict):
+    """Build an OpenAI-compatible chat-call closure for one provider config."""
+    base = cfg["base"]
+    model = cfg["model"]
+    key = os.environ.get(cfg["key_env"]) if cfg.get("key_env") else None
+    key = key or cfg.get("key_default", "")
+    if not base or not model or not key:
+        raise RuntimeError(f"provider config missing base/model/key: {cfg}")
 
     _ssl = ssl.create_default_context()
     _ssl.check_hostname = False
@@ -80,8 +194,7 @@ def _make_llm_call(provider: str):
         )
         with urllib.request.urlopen(req, context=_ssl, timeout=120) as r:
             resp = json.loads(r.read())
-        # Some reasoning models leave content="" while reasoning_content is rich.
-        # Return a *copy* with content filled from reasoning when needed.
+        # Reasoning-model fallback: empty content ← reasoning_content
         try:
             msg = dict(resp["choices"][0]["message"])
             if not msg.get("content", "").strip() and msg.get("reasoning_content"):
@@ -131,11 +244,16 @@ _STEP_PROMPTS = {
 
 
 def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) -> str:
-    """Build the user prompt for a step, including prior step outputs as context."""
+    """Build the user prompt for a step, including prior step outputs as context.
+
+    `prior_outputs[step]` is the *processed* output (cleaned). The raw
+    reasoning is available in result["raw_output"] from each prior step but
+    we don't pass it to the LLM to keep prompts small.
+    """
     parts = [f"【研究问题】{problem}"]
     for s, out in prior_outputs.items():
         if out:
-            parts.append(f"\n\n【前序步骤 {s} 的输出】\n{out[:1500]}")
+            parts.append(f"\n\n【前序步骤 {s} 的输出】\n{out[:2000]}")
     return "\n".join(parts)
 
 
@@ -148,23 +266,30 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str]):
     # code step needs more tokens for the actual code; others get 2k.
     max_tok = 4000 if step == "code" else 2000
 
+    # Late import to avoid circular import risk at module load
+    from step_postprocess import process_step
+
     def runner(payload, ctx):
         async def _go():
             t0 = time.time()
             try:
                 resp = llm_call(system, user, max_tokens=max_tok)
-                content = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
-                # Extract code block from markdown if present
-                if step == "code" and "```python" in content:
-                    start = content.find("```python")
-                    end = content.find("```", start + 9)
-                    if end > start:
-                        content = content[start:end + 3]
+                raw_content = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
+                processed = process_step(step, raw_content)
+                # Pick the user-facing field for downstream use
+                if processed.get("format") == "code_block":
+                    content = processed["code"]
+                elif processed.get("format") == "json":
+                    content = processed.get("json_text") or raw_content
+                else:
+                    content = processed.get("abstract") or processed.get("text") or raw_content
                 usage = resp.get("usage", {})
                 tokens = usage.get("total_tokens", 0) if usage else 0
                 return {
                     "step": step,
                     "output": content,
+                    "processed": processed,
+                    "raw_output": raw_content,
                     "tokens": tokens,
                     "duration_s": round(time.time() - t0, 3),
                 }
@@ -197,6 +322,12 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     logger = logging.getLogger("labagent")
     llm_call = _make_llm_call(provider)
     logger.info("LLM provider: %s", provider)
+    # Try a real LLM call first to verify the provider works; fall back if not.
+    try:
+        _ = llm_call("ping", "1+1? 答 1 数字", max_tokens=20)
+        logger.info("LLM provider %s responded OK", provider)
+    except Exception as e:
+        logger.warning("LLM provider %s ping failed: %s", provider, e)
 
     session_id = derive_session_id(profile_path.stem, problem)
     out_root = _ROOT / "outputs" / session_id
@@ -236,6 +367,33 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         logger.error("PipelinePlugin not available: %s", e)
         return 3
 
+    # ---- SOTA plugins (post-hoc review, ablations, parallel research, LaTeX, experiment runner)
+    try:
+        from labagent_parallel_research import ParallelResearchPlugin
+        mgr.activate(ParallelResearchPlugin(out_dir=out_root / "directions", n_directions=3))
+    except ImportError:
+        pass
+    try:
+        from labagent_experiment_runner import ExperimentRunnerPlugin
+        mgr.activate(ExperimentRunnerPlugin(timeout_s=60))
+    except ImportError:
+        pass
+    try:
+        from labagent_ablation_runner import AblationRunnerPlugin
+        mgr.activate(AblationRunnerPlugin(out_dir=out_root / "ablations", max_proposals=2))
+    except ImportError:
+        pass
+    try:
+        from labagent_self_reviewer import SelfReviewerPlugin
+        mgr.activate(SelfReviewerPlugin(out_dir=out_root / "reviews"))
+    except ImportError:
+        pass
+    try:
+        from labagent_latex_writer import LatexWriterPlugin
+        mgr.activate(LatexWriterPlugin(out_dir=out_root / "latex"))
+    except ImportError:
+        pass
+
     # Replace the default stub runners with real-LLM runners.
     from labagent.plugin.context import Context as _Ctx
     pipeline._step_runners = {}  # clear defaults
@@ -253,11 +411,19 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     })
     ctx.emit("session/start", {"run_id": session_id, "problem": problem[:200]})
 
+    # Capture plugin-emitted events (for evidence persistence)
+    exp_events: list[dict] = []
+    ctx.on("experiment/result", lambda ev: exp_events.append(ev))
+    ab_events: list[dict] = []
+    ctx.on("ablation/proposals", lambda ev: ab_events.append(ev))
+    dir_events: list[dict] = []
+    ctx.on("research/directions", lambda ev: dir_events.append(ev))
+
     prior_outputs: dict[str, str] = {}
     results: dict[str, dict] = {}
     total_tokens = 0
     for step in steps:
-        ctx.emit("step/start", {"step": step, "run_id": session_id})
+        ctx.emit("step/start", {"step": step, "run_id": session_id, "problem": problem})
         log.append(EventKind.STEP_START, {"step": step})
         runner = _make_step_runner(llm_call, step, problem, prior_outputs)
         result = await runner({"step": step}, ctx)
@@ -281,8 +447,16 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         if out:
             print(f"\n=== [{step}] ({result.get('tokens', 0)} tokens) ===\n{out[:1200]}\n")
 
+    # Write a paper.md-style summary
+    paper_md = _build_paper(problem, results, total_tokens, profile_path.stem)
+    paper_path = out_root / "paper.md"
+    paper_path.write_text(paper_md, encoding="utf-8")
+
+    # Emit session/end with paper_md so self_reviewer + latex_writer fire
     ctx.emit("session/end", {
         "run_id": session_id,
+        "paper_md": paper_md,
+        "paper_path": str(paper_path),
         "stage_results": {
             s: {"status": "failed" if "error" in r else "completed",
                 "score": None,
@@ -295,11 +469,34 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         "total_tokens": total_tokens,
     })
 
-    # Write a paper.md-style summary
-    paper_md = _build_paper(problem, results, total_tokens, profile_path.stem)
-    paper_path = out_root / "paper.md"
-    paper_path.write_text(paper_md, encoding="utf-8")
-    print(f"\n=== 落盘 ===\n  paper: {paper_path}\n  session: {log.path}\n  metrics: {out_root/'metrics'}")
+    # Persist captured events as evidence
+    evidence_dir = out_root / "evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    for i, ev in enumerate(exp_events):
+        (evidence_dir / f"experiment_{i}.json").write_text(
+            json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+    for i, ev in enumerate(ab_events):
+        (out_root / "ablations" / f"event_{i}.json").write_text(
+            json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+    for i, ev in enumerate(dir_events):
+        (out_root / "directions" / f"event_{i}.json").write_text(
+            json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+
+    print(f"\n=== 落盘 ===\n  paper: {paper_path}\n  session: {log.path}\n  metrics: {out_root/'metrics'}\n  reviews: {out_root/'reviews'}\n  latex: {out_root/'latex'}\n  evidence: {evidence_dir}\n  directions: {out_root/'directions'}\n  ablations: {out_root/'ablations'}")
+    print(f"  total tokens: {total_tokens}")
+    if exp_events:
+        print(f"  experiments run: {len(exp_events)}")
+    if dir_events:
+        print(f"  research directions: {len(dir_events)}")
+    if ab_events:
+        print(f"  ablations proposed: {len(ab_events)}")
+    mgr.shutdown()
+    return 0
+
+    print(f"\n=== 落盘 ===\n  paper: {paper_path}\n  session: {log.path}\n  metrics: {out_root/'metrics'}\n  reviews: {out_root/'reviews'}\n  latex: {out_root/'latex'}\n  evidence: {evidence_dir}")
     print(f"  total tokens: {total_tokens}")
     mgr.shutdown()
     return 0
@@ -340,8 +537,10 @@ def main() -> int:
                         help="profile name (yaml file under profiles/, no .yaml)")
     parser.add_argument("--problem", type=str, default="",
                         help="problem statement")
-    parser.add_argument("--provider", choices=["mock", "spark"], default="spark",
-                        help="LLM provider (default: spark)")
+    parser.add_argument("--provider",
+                        choices=["auto", "mock", "minimax", "minimax-local", "spark", "deepseek"],
+                        default="auto",
+                        help="LLM provider (default: auto, tries each in fallback chain)")
     parser.add_argument("--list-profiles", action="store_true",
                         help="print available profiles and exit")
     parser.add_argument("--profiles-dir", type=Path,
