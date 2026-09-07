@@ -15,14 +15,20 @@ from typing import Any
 # Match the start of the response, eat up until we hit a paragraph break
 # (blank line) or a structural marker.
 _THINK_PREFIXES = [
-    re.compile(r"^(The user (?:wants|asked)|I (?:need|will|am going|have) to|Let me|Sure[,!.]|OK[,!.]|Counting).*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
+    re.compile(r"^The user (?:is asking|wants|asked|has asked|provided).*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
+    re.compile(r"^I (?:need|will|am going|have) to .*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
+    re.compile(r"^Let me (?:think|try|write|draft|count|now|analyze|consider|design|start|begin|provide|outline).*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
+    re.compile(r"^Sure[,!.].*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
+    re.compile(r"^OK[,!.].*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
+    re.compile(r"^Counting.*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
+    re.compile(r"^Wait[,!.] the user.*?(?=\n\n|```|\n【|\n#|\Z)", re.DOTALL),
 ]
 
 # Lines that are mid-response thinking. Match at the start of a line.
 _THINK_LINE_PATTERNS = [
-    re.compile(r"^The user (?:wants|asked).*?$", re.MULTILINE),
+    re.compile(r"^The user (?:wants|asked|is asking|has asked|provided).*?$", re.MULTILINE),
     re.compile(r"^I (?:need|will|am going|have) to .*?$", re.MULTILINE),
-    re.compile(r"^Let me (?:think|try|write|draft|count|now).*?$", re.MULTILINE),
+    re.compile(r"^Let me (?:think|try|write|draft|count|now|analyze|consider|design|start|begin|provide|outline|carefully|count|verify).*?$", re.MULTILINE),
     re.compile(r"^Sure[,!.].*?$", re.MULTILINE),
     re.compile(r"^OK[,!.].*?$", re.MULTILINE),
     re.compile(r"^Counting.*?$", re.MULTILINE),
@@ -39,6 +45,14 @@ _THINK_LINE_PATTERNS = [
     re.compile(r"^The output .*?should .*?(?=\n\n|\Z)", re.DOTALL | re.MULTILINE),
     re.compile(r"^Here'?s? (?:a|an|the) .*?(?=\n\n|\Z)", re.DOTALL | re.MULTILINE),
     re.compile(r"^In summary.*?(?=\n\n|\Z)", re.DOTALL | re.MULTILINE),
+    re.compile(r"^\*\*Background:\*\*$", re.MULTILINE),
+    re.compile(r"^\*\*Total.*?$", re.MULTILINE),
+    re.compile(r"^\*\*Existing methods.*?$", re.MULTILINE),
+    re.compile(r"^Total.*?words.*?in Chinese.*?$", re.MULTILINE),
+    re.compile(r"^\d+\. Problem background.*?$", re.MULTILINE),
+    re.compile(r"^\d+\. Existing methods.*?$", re.MULTILINE),
+    re.compile(r"^\d+\. Key challenges.*?$", re.MULTILINE),
+    re.compile(r"^\d+\. Suggested approach path.*?$", re.MULTILINE),
 ]
 
 
