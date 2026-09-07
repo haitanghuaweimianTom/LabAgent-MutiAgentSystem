@@ -1,0 +1,39 @@
+{
+  "run_id": "quick-10197e1579e4",
+  "session_id": "quick-10197e1579e4",
+  "total_tokens": 9861,
+  "total_retries": 0,
+  "steps": [
+    {
+      "step": "research",
+      "duration_s": 10.533,
+      "tokens": 754,
+      "retries": 0
+    },
+    {
+      "step": "modeling",
+      "duration_s": 120.2901,
+      "tokens": 0,
+      "retries": 0
+    },
+    {
+      "step": "code",
+      "duration_s": 49.646,
+      "tokens": 4387,
+      "retries": 0
+    },
+    {
+      "step": "writing",
+      "duration_s": 21.6733,
+      "tokens": 1615,
+      "retries": 0
+    },
+    {
+      "step": "compile",
+      "duration_s": 22.1327,
+      "tokens": 3105,
+      "retries": 0
+    }
+  ],
+  "ended_at": 1788772080.963293
+}
