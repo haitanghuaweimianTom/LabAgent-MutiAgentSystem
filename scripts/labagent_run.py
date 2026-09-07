@@ -226,19 +226,27 @@ _STEP_PROMPTS = {
     ),
     "code": (
         "你是一位 Python 工程师。基于上述建模方案,生成可执行 Python 代码。"
-        "用 ```python 开头,``` 结尾包裹代码。代码使用 numpy/scipy,"
+        "用 ```python 开头,``` 结尾包裹代码。代码使用 numpy/scipy/matplotlib,"
         "完整可运行,用 print 输出关键数值结果。"
+        "**关键要求**:在代码末尾用 print 输出格式为 `metric_name: value` 的关键指标,"
+        "以便系统自动解析实验结果(例如: `total_cost: 123.45` `avg_wait: 5.6` `vehicle_wear: 0.42`)。"
+        "如对比 baseline 和 proposed 方案,分别输出两组指标。"
     ),
     "writing": (
-        "你是一位严谨的科研作者。基于上述研究,撰写论文摘要(200-300 字)和关键词(3-5 个)。"
-        "结构: 1) 研究问题; 2) 方法; 3) 主要结果; 4) 意义。"
+        "你是一位严谨的科研作者。基于上述研究背景与建模,撰写论文摘要。"
+        "**严格要求**:摘要 200-300 字,结构:① 研究问题 ② 方法 ③ 主要结果 ④ 意义。"
+        "**严禁编造具体数字**——不要写 X%、N 倍、具体百分比等量化指标,这些数字必须"
+        "由实验数据章节(Run 出来的 metric)提供。方法段用定性描述(如'显著降低'"
+        "'明显优于''千站级可扩展');结果段只说'实验验证了方法的有效性'或留空。"
+        "关键词 3-5 个。"
     ),
     "review": (
         "你是同行评审专家。请按 4 维度评审(创新性/严谨性/清晰度/影响力),每维度 1-5 分,"
         "给出一句话评价和总体接受建议(accept/revise/reject)。"
     ),
     "compile": (
-        "你是论文整理助手。请用一行总结:本次研究的核心贡献是什么(≤ 50 字)。"
+        "你是论文整理助手。请用 1-2 句话总结本次研究的核心方法与贡献(≤ 60 字)。"
+        "**只描述方法与贡献,不要编造具体数字或百分比**。"
     ),
 }
 
@@ -263,8 +271,17 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str]):
     """Build a step runner for one step."""
     system = _STEP_PROMPTS.get(step, f"你是研究助手,处理步骤 {step}。")
     user = _step_user_prompt(step, problem, prior)
-    # code step needs more tokens for the actual code; others get 2k.
-    max_tok = 4000 if step == "code" else 2000
+    # code step needs MORE tokens (full python program). Writing/research also
+    # need headroom for the model to actually finish.
+    max_tok = {
+        "code": 8000,
+        "writing": 4000,
+        "modeling": 4000,
+        "research": 3000,
+        "debate": 2500,
+        "review": 2500,
+        "compile": 1500,
+    }.get(step, 2000)
 
     # Late import to avoid circular import risk at module load
     from step_postprocess import process_step
@@ -285,6 +302,14 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str]):
                     content = processed.get("abstract") or processed.get("text") or raw_content
                 usage = resp.get("usage", {})
                 tokens = usage.get("total_tokens", 0) if usage else 0
+                finish_reason = resp.get("choices", [{}])[0].get("finish_reason", "")
+                truncation_warning = ""
+                if finish_reason == "length" or (step == "code" and "def main" not in content and "if __name__" not in content and "print(" not in content):
+                    truncation_warning = (
+                        f"\n\n> ⚠️ **Code step output looks incomplete** (finish_reason={finish_reason!r}, "
+                        f"len={len(content)} chars). The program may be missing a `main()` block "
+                        f"or `print()` statements, so the experiment will produce no data."
+                    )
                 return {
                     "step": step,
                     "output": content,
@@ -292,6 +317,8 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str]):
                     "raw_output": raw_content,
                     "tokens": tokens,
                     "duration_s": round(time.time() - t0, 3),
+                    "finish_reason": finish_reason,
+                    "truncation_warning": truncation_warning,
                 }
             except Exception as e:
                 return {"step": step, "error": str(e), "tokens": 0}
@@ -393,6 +420,25 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         mgr.activate(LatexWriterPlugin(out_dir=out_root / "latex"))
     except ImportError:
         pass
+    # Data analyzer: collect experiment outputs and build a results table
+    try:
+        from labagent_data_analyzer import DataAnalyzerPlugin
+        data_analyzer = DataAnalyzerPlugin(out_dir=out_root / "analysis")
+        mgr.activate(data_analyzer)
+    except ImportError:
+        data_analyzer = None
+    # Code self-heal: warn when experiment rc=0 but no metric data
+    try:
+        from labagent_code_self_heal import CodeSelfHealPlugin
+        mgr.activate(CodeSelfHealPlugin())
+    except ImportError:
+        pass
+    # Code retry: emit code/retry events; CLI loop will re-invoke the LLM
+    try:
+        from labagent_code_retry import CodeRetryPlugin
+        mgr.activate(CodeRetryPlugin(max_retries=1))
+    except ImportError:
+        pass
 
     # Replace the default stub runners with real-LLM runners.
     from labagent.plugin.context import Context as _Ctx
@@ -418,6 +464,10 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     ctx.on("ablation/proposals", lambda ev: ab_events.append(ev))
     dir_events: list[dict] = []
     ctx.on("research/directions", lambda ev: dir_events.append(ev))
+    incomplete_events: list[dict] = []
+    ctx.on("experiment/incomplete", lambda ev: incomplete_events.append(ev))
+    retry_events: list[dict] = []
+    ctx.on("code/retry", lambda ev: retry_events.append(ev))
 
     prior_outputs: dict[str, str] = {}
     results: dict[str, dict] = {}
@@ -427,12 +477,116 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         log.append(EventKind.STEP_START, {"step": step})
         runner = _make_step_runner(llm_call, step, problem, prior_outputs)
         result = await runner({"step": step}, ctx)
+        # First emit of step/end (so experiment_runner runs the code,
+        # then self_heal + retry listeners see the result and queue
+        # retry events)
         ctx.emit("step/end", {
             "step": step,
             "run_id": session_id,
             "result": result,
             "tokens": result.get("tokens", 0),
         })
+
+        # ---- Self-retry: if the code step was truncated (no metric data)
+        # or failed with a syntax/runtime error, re-invoke the LLM with
+        # an error-aware prompt to fix the issue.
+        retry_count = 0
+        while step == "code" and (
+            result.get("truncation_warning") or
+            # any of the last experiment events for this run was code_error
+            any(e.get("reason") in ("code_error", "empty_stdout", "no_metric_lines")
+                for e in incomplete_events if e.get("run_id") == session_id)
+        ) and retry_count < 2:
+            if not retry_events:
+                break
+            last_retry = retry_events[-1]
+            if last_retry.get("run_id") != session_id:
+                break
+            # Build an error-aware retry prompt
+            last_incomplete = next(
+                (e for e in reversed(incomplete_events) if e.get("run_id") == session_id),
+                None,
+            )
+            if last_incomplete and last_incomplete.get("reason") == "code_error":
+                stderr_tail = last_incomplete.get("stderr_tail", "")[-800:]
+                tb_line = last_incomplete.get("traceback_line", "")
+                continue_prompt = (
+                    f"你之前生成的 Python 代码运行时报错:\n\n"
+                    f"```\n{stderr_tail}\n```\n\n"
+                    f"**请修正**: 修好这个错误, 输出**完整可运行**的代码 "
+                    f"(用 ```python``` 包起来, 必须包含 `if __name__ == \"__main__\":` 块, "
+                    f"用 print 输出 `metric_name: value` 格式的关键指标)。"
+                )
+            else:
+                continue_prompt = (
+                    "你之前生成的 Python 代码被截断(没有 main() / 也没有 print 关键指标)。\n"
+                    "**请直接续写**: 从你之前写到的最后一行开始, 补完代码, 写一个 "
+                    "`if __name__ == \"__main__\":` 块, 跑模拟, 并用 print 输出关键指标(格式 "
+                    "`metric_name: value`), 例如: `total_cost: 123.45` `avg_wait: 5.6`。\n"
+                    "只输出完整的、可运行的代码(用 ```python``` 包起来), 不要解释。"
+                )
+            print(f"\n  ↻ code step retry attempt {last_retry['attempt']}/{last_retry['max_retries']} (reason={last_incomplete.get('reason', '?') if last_incomplete else '?'})...")
+            resp = llm_call(
+                "你是 Python 工程师。修正或续写下面有问题的代码,确保可运行并 print 关键指标。",
+                continue_prompt,
+                max_tokens=8000,
+            )
+            continuation = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
+            # Use ONLY the new continuation, not concat with old — old may
+            # be truncated/wrong and confuses the parser. But preserve the
+            # raw_output for trace; combine only if the new response is
+            # shorter than expected (heuristic: if the new code has
+            # fewer than 30 lines, prepend the prior).
+            from step_postprocess import process_step as _ps
+            new_processed = _ps("code", continuation)
+            new_content_only = new_processed.get("code", continuation)
+            # If the new code is suspiciously short (< 5 lines), concat
+            # with the prior code (sans closing ```) so the model gets a
+            # chance to "continue from where it left off". Otherwise use
+            # the new code as-is.
+            if new_content_only.count("\n") < 5:
+                prev = result.get("raw_output", "")
+                if prev.rstrip().endswith("```"):
+                    prev = prev.rstrip()[:-3].rstrip()
+                combined = prev + "\n" + continuation
+                processed = _ps("code", combined)
+                content = processed.get("code", combined)
+            else:
+                content = new_content_only
+                processed = new_processed
+                combined = continuation
+            has_main = ("def main" in content) or ("if __name__" in content)
+            has_print = "print(" in content
+            new_truncation_warn = "" if (has_main and has_print) else "still incomplete"
+            result = {
+                "step": "code",
+                "output": content,
+                "processed": processed,
+                "raw_output": combined,
+                "tokens": resp.get("usage", {}).get("total_tokens", 0),
+                "duration_s": 0,
+                "finish_reason": resp.get("choices", [{}])[0].get("finish_reason", ""),
+                "truncation_warning": new_truncation_warn,
+            }
+            # Re-emit step/end so experiment_runner re-runs the new code
+            retry_events.clear()
+            incomplete_events.clear()
+            ctx.emit("step/end", {
+                "step": step,
+                "run_id": session_id,
+                "result": result,
+                "tokens": result.get("tokens", 0),
+            })
+            retry_count += 1
+            if not result.get("truncation_warning") and not any(
+                e.get("reason") in ("code_error", "empty_stdout", "no_metric_lines")
+                for e in incomplete_events if e.get("run_id") == session_id
+            ):
+                print(f"  ↻ retry {retry_count} succeeded")
+                break
+            else:
+                print(f"  ↻ retry {retry_count} still incomplete")
+
         log.append(EventKind.STEP_END, {
             "step": step,
             "tokens": result.get("tokens", 0),
@@ -448,7 +602,8 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
             print(f"\n=== [{step}] ({result.get('tokens', 0)} tokens) ===\n{out[:1200]}\n")
 
     # Write a paper.md-style summary
-    paper_md = _build_paper(problem, results, total_tokens, profile_path.stem)
+    paper_md = _build_paper(problem, results, total_tokens, profile_path.stem,
+                            data_analyzer=data_analyzer)
     paper_path = out_root / "paper.md"
     paper_path.write_text(paper_md, encoding="utf-8")
 
@@ -476,6 +631,10 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         (evidence_dir / f"experiment_{i}.json").write_text(
             json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
         )
+    for i, ev in enumerate(incomplete_events):
+        (evidence_dir / f"incomplete_{i}.json").write_text(
+            json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
     for i, ev in enumerate(ab_events):
         (out_root / "ablations" / f"event_{i}.json").write_text(
             json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
@@ -489,6 +648,8 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     print(f"  total tokens: {total_tokens}")
     if exp_events:
         print(f"  experiments run: {len(exp_events)}")
+    if incomplete_events:
+        print(f"  ⚠️  incomplete experiments (no metric data): {len(incomplete_events)}")
     if dir_events:
         print(f"  research directions: {len(dir_events)}")
     if ab_events:
@@ -502,7 +663,8 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     return 0
 
 
-def _build_paper(problem: str, results: dict, total_tokens: int, profile: str) -> str:
+def _build_paper(problem: str, results: dict, total_tokens: int, profile: str,
+                 data_analyzer=None) -> str:
     """Compose a single Markdown summarizing the run output as a paper draft.
 
     Structure follows a real paper (not a step-by-step log):
@@ -558,21 +720,48 @@ def _build_paper(problem: str, results: dict, total_tokens: int, profile: str) -
             body = "_(Mathematical model was not cleanly produced; see session log for raw LLM output.)_"
         lines += ["## 2. Method / Mathematical Formulation", "", body.strip(), "", "---", ""]
 
-    # 3. Implementation (from code)
+    # 3. Implementation (from code) — show head of the code; if it
+    # was truncated (no main / no print), surface a warning.
     if "code" in results:
         c = results["code"]
         body = c.get("output", "")
+        truncation_warn = c.get("truncation_warning", "")
         if not body.strip().startswith("```"):
             body = "```python\n" + body.strip() + "\n```"
-        lines += ["## 3. Implementation", "", body, "", "---", ""]
+        # If truncated, show only the first 2000 chars + warning
+        if truncation_warn:
+            lines += [
+                "## 3. Implementation", "",
+                "_Code step output was truncated by the model; only the head is shown._",
+                "",
+                body[:2000] + "\n\n... _(truncated, see session log for full code)_",
+                "",
+                truncation_warn, "",
+                "---", "",
+            ]
+        else:
+            lines += ["## 3. Implementation", "", body, "", "---", ""]
 
-    # 4. Conclusion
+    # 4. Results & Analysis — uses REAL numbers from executed experiments
+    # (not LLM-fabricated percentages). This is the key "no hallucination"
+    # section: every figure here came from a real subprocess run.
+    if data_analyzer is not None and data_analyzer.collected:
+        lines += [data_analyzer.build_results_md(), "---", ""]
+    else:
+        lines += [
+            "## 4. Results & Analysis", "",
+            "_No successful experiment runs were captured; cannot produce"
+            " data-grounded results._", "",
+            "---", "",
+        ]
+
+    # 5. Conclusion
     if "compile" in results:
         comp = results["compile"]
         body = comp.get("output", "")
         if any(think in body for think in ("Let me ", "Counting", "About ", "Now I ")):
             body = "_(One-line summary was not cleanly produced; see session log.)_"
-        lines += ["## 4. Conclusion", "", body.strip(), ""]
+        lines += ["## 5. Conclusion", "", body.strip(), ""]
 
     return "\n".join(lines)
 

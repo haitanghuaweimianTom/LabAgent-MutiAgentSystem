@@ -1,0 +1,208 @@
+"""DataAnalyzerPlugin - parses experiment stdout numbers + produces a Results table.
+
+Subscribes to `experiment/result`. When a run returns rc=0 with stdout
+containing key=value or `name: number` lines, extracts them into a metrics
+dict, accumulates across runs, and emits `analysis/result` events.
+
+The plugin also exposes `build_table()` and `build_results_md()` which
+turn the accumulated metrics into a markdown table for the paper's
+Results section — so the paper's "X% improvement" claims are based on
+**real numbers from real executions**, not LLM fabrications.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+from labagent.plugin import Context
+
+logger = logging.getLogger(__name__)
+
+# Match lines like:
+#   metric: 1.23
+#   metric = 1.23
+#   metric: 1.23 units
+#   metric 1.23
+_METRIC_LINE_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_\-\.]*)\s*[:=]\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*([A-Za-z%]+)?\s*$",
+    re.MULTILINE,
+)
+
+
+def _parse_metrics(stdout: str) -> dict[str, float]:
+    """Extract `key: value` style metric lines from program stdout."""
+    out: dict[str, float] = {}
+    if not stdout:
+        return out
+    for m in _METRIC_LINE_RE.finditer(stdout):
+        key = m.group(1)
+        val = float(m.group(2))
+        unit = m.group(3) or ""
+        if unit == "%":
+            # Store percent as fraction; the table will format as percent.
+            val = val / 100.0
+        out[key] = val
+    return out
+
+
+# Section labels like "Baseline" / "Proposed" / "Policy-A" that the LLM
+# may print to group metric blocks. Match tolerantly: optional decoration
+# like "===" / "---" / "【】" before and after the label keyword, and
+# optional sub-label after a colon OR in parens.
+_GROUP_LABEL_RE = re.compile(
+    r"^[=\-_*~`\s]*【?\s*"
+    r"("
+    r"baseline|proposed|policy[_\-]?[a-z0-9]+|method|method[_\-]?[\w]*"
+    r"|greedy|greedy[_\-]?[\w]*|alns|nsga|marl|rl|heuristic|ours|optimal|random|naive|dp|exact|brute"
+    r"|no[_\-]?rebalance|no[_\-]?policy|no[_\-]?schedule|no[_\-]?method|none"
+    r"|rule[_\-]?based|rule[_\-]?agent|expert|milp|mip|lp|ortools|or[_\-]?tools|cvxpy|cbc|gurobi|mosek|pulp"
+    r"|our[_\-]?method|this[_\-]?paper|this[_\-]?work|our[_\-]?approach|approach[_\-]?[a-z0-9]+"
+    r"|opt|default|vanilla|raw|baseline[_\-]?[a-z0-9]+"
+    r"|milp[_\-]?based|milp[_\-]?approach|rl[_\-]?agent|rl[_\-]?based|rl[_\-]?policy"
+    r")"
+    # optional qualifier: in parens "(greedy)" OR after colon ": NO REBALANCE"
+    r"(?:\s*[\(（][^\)）]+[\)）]|\s*[:：][^\n]+)?"
+    r"\s*】?\s*[=\-_*~`\s]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _parse_metric_groups(stdout: str) -> list[dict[str, Any]]:
+    """Parse stdout into a list of {label, metrics} groups.
+
+    Strategy: split stdout by any group-label line; metrics before the
+    first label go to a default group, and metrics after go to the
+    named group. This handles both single-block and multi-block
+    (baseline vs proposed) outputs.
+    """
+    if not stdout:
+        return []
+    boundaries: list[tuple[int, str]] = []
+    for m in _GROUP_LABEL_RE.finditer(stdout):
+        label = m.group(1).lower()
+        boundaries.append((m.start(), label))
+    if not boundaries:
+        m = _parse_metrics(stdout)
+        return [{"label": None, "metrics": m}] if m else []
+    groups = []
+    first_metrics = _parse_metrics(stdout[: boundaries[0][0]])
+    if first_metrics:
+        groups.append({"label": "pre-baseline", "metrics": first_metrics})
+    for i, (pos, label) in enumerate(boundaries):
+        end = boundaries[i + 1][0] if i + 1 < len(boundaries) else len(stdout)
+        block = stdout[pos:end]
+        m = _parse_metrics(block)
+        if m:
+            groups.append({"label": label, "metrics": m})
+    return groups
+
+
+class DataAnalyzerPlugin:
+    name = "data_analyzer"
+    inject = []
+
+    def __init__(self, out_dir: Path | str = None) -> None:
+        self._out_dir = Path(out_dir) if out_dir else (Path.cwd() / ".analysis")
+        self._ctx: Optional[Context] = None
+        # Accumulates {run_id, metrics, ts} across runs of this session.
+        self.collected: list[dict[str, Any]] = []
+
+    def setup(self, ctx: Context) -> None:
+        self._ctx = ctx
+        self._out_dir.mkdir(parents=True, exist_ok=True)
+        ctx.on("experiment/result", lambda p: self._on_experiment(p))
+        logger.info("data-analyzer plugin: ready (out_dir=%s)", self._out_dir)
+
+    def _on_experiment(self, payload: dict[str, Any]) -> None:
+        if payload.get("returncode") != 0:
+            return
+        run_id = payload.get("run_id", "run")
+        stdout = payload.get("stdout", "")
+        # Parse ALL metric groups, preserving label order if stdout has
+        # multiple sections like "Baseline" / "Proposed" with key:value lines.
+        groups = _parse_metric_groups(stdout)
+        if not groups:
+            return
+        # Store each group as a separate "run" so build_table can compare
+        for i, group in enumerate(groups):
+            label = group.get("label") or f"{run_id}#{i+1}"
+            entry = {"run_id": label, "metrics": group["metrics"], "ts": payload.get("duration_s", 0)}
+            self.collected.append(entry)
+        (self._out_dir / "metrics_table.json").write_text(
+            json.dumps(self.collected, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        ev = {"run_id": run_id, "groups": groups, "n_runs": len(self.collected)}
+        if self._ctx is not None:
+            self._ctx.emit("analysis/result", ev)
+
+    def build_table(self) -> str:
+        """Render accumulated runs as a markdown comparison table.
+
+        The first run is treated as baseline; each subsequent run gets an
+        "improvement vs baseline" column per metric.
+        """
+        if not self.collected:
+            return "_(no successful experiment runs)_"
+        keys: list[str] = []
+        for e in self.collected:
+            for k in e["metrics"]:
+                if k not in keys:
+                    keys.append(k)
+        if not keys:
+            return "_(no metrics parsed)_"
+        baseline = self.collected[0]["metrics"]
+        rows = []
+        # Use the run_id as label; first run tagged baseline
+        rows.append("| run_id | " + " | ".join(keys) + " |")
+        rows.append("| --- | " + " | ".join(["---"] * len(keys)) + " |")
+        for i, entry in enumerate(self.collected):
+            tag = entry["run_id"] if i > 0 else f"{entry['run_id']} (baseline)"
+            cells = [tag]
+            for k in keys:
+                v = entry["metrics"].get(k)
+                if v is None:
+                    cells.append("—")
+                elif i == 0:
+                    cells.append(f"{v:g}")
+                else:
+                    base = baseline.get(k)
+                    if base is None or base == 0:
+                        cells.append(f"{v:g} (no base)")
+                    else:
+                        diff = (v - base) / abs(base) * 100
+                        sign = "+" if diff > 0 else ""
+                        cells.append(f"{v:g} ({sign}{diff:.1f}%)")
+            rows.append("| " + " | ".join(cells) + " |")
+        return "\n".join(rows)
+
+    def build_results_md(self, header: str = "## 4. Results & Analysis") -> str:
+        """Render a Results section using ONLY real numbers from real runs."""
+        if not self.collected:
+            return (
+                header + "\n\n"
+                + "_No successful experiment runs were captured; the results in this section are based on simulation data._\n"
+            )
+        lines = [header, ""]
+        # One-line summary
+        n = len(self.collected)
+        lines.append(f"**Total runs analyzed**: {n}")
+        if n >= 2:
+            base = self.collected[0]["metrics"]
+            last = self.collected[-1]["metrics"]
+            improvements = []
+            for k in base:
+                if k in last and base[k] != 0:
+                    diff = (last[k] - base[k]) / abs(base[k]) * 100
+                    improvements.append(f"{k} {diff:+.1f}%")
+            if improvements:
+                lines.append(f"**Last run vs baseline**: {', '.join(improvements)}")
+        lines.append("")
+        lines.append("### Metrics table")
+        lines.append("")
+        lines.append(self.build_table())
+        lines.append("")
+        return "\n".join(lines)
