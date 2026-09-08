@@ -210,10 +210,14 @@ def _build_http_call(cfg: dict):
 # ----- Step prompts -----
 _STEP_PROMPTS = {
     "research": (
-        "你是一位严谨的科研助手,擅长文献调研。"
-        "请根据用户提出的研究问题,简明扼要地说明研究现状、关键文献方向、和推荐的方法路径。"
-        "输出应包含:(1) 问题背景;(2) 现有方法(2-3 类);(3) 关键挑战;(4) 建议路径。"
-        "总长度 ≤ 600 字。"
+        "你是一位严谨的科研助手,擅长文献调研和研究缺口分析。\n"
+        "请根据用户提出的研究问题,**基于下方提供的真实论文列表**,做以下工作:\n"
+        "1. **逐篇分析**:每篇论文的核心方法是什么?有什么局限/假设不合理的地方?\n"
+        "2. **找共同缺口**:这些论文都没解决什么问题?有什么共同的不足?\n"
+        "3. **提出新颖方向**:基于缺口,提出1个具体的新研究方向(不是已有方法的拼装)\n"
+        "4. **说明优势**:你的方向比上述方法好在哪里(具体对比)\n\n"
+        "输出结构:(1) 论文分析 (2) 研究缺口 (3) 新颖方向 (4) 预期贡献\n"
+        "总长度 ≤ 800 字。**不要编造不存在的论文,只分析下方列出的真实论文。**"
     ),
     "debate": (
         "你是研究质量评审员,刚刚收到了对上述问题的研究方向建议。"
@@ -274,7 +278,8 @@ def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) ->
 # ----- Step runner -----
 
 def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
-                      evolution_context: str = "", grounding_block: str = ""):
+                      evolution_context: str = "", grounding_block: str = "",
+                      literature_block: str = ""):
     """Build a step runner for one step."""
     system = _STEP_PROMPTS.get(step, f"你是研究助手,处理步骤 {step}。")
     user = _step_user_prompt(step, problem, prior)
@@ -284,6 +289,9 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
     # Inject dataset metadata into code step user prompt
     if step == "code" and grounding_block:
         user = user + "\n\n" + grounding_block
+    # Inject literature block into research step user prompt
+    if step == "research" and literature_block:
+        user = user + "\n\n" + literature_block
     # code step needs MORE tokens (full python program). Writing/research also
     # need headroom for the model to actually finish.
     max_tok = {
@@ -487,6 +495,13 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
                                             out_dir=out_root / "ablations"))
     except ImportError:
         pass
+    # Paper search: find real papers from arxiv for the research step
+    try:
+        from labagent_paper_search import PaperSearchPlugin
+        paper_search = PaperSearchPlugin(max_papers=8)
+        mgr.activate(paper_search)
+    except ImportError:
+        paper_search = None
 
     # ---- SELF-EVOLUTION: inject past lessons into the step prompts ----
     evolution_context = ""
@@ -536,11 +551,19 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
             grounding_block = grounding_plugin.get_dataset_block()
         except Exception:
             grounding_block = ""
+    # Search arxiv for papers (for the research step)
+    literature_block = ""
+    if paper_search is not None:
+        try:
+            literature_block = paper_search.search_for_problem(problem)
+        except Exception:
+            literature_block = ""
     for step in steps:
         ctx.emit("step/start", {"step": step, "run_id": session_id, "problem": problem})
         log.append(EventKind.STEP_START, {"step": step})
         runner = _make_step_runner(llm_call, step, problem, prior_outputs,
-                                   evolution_context, grounding_block)
+                                   evolution_context, grounding_block,
+                                   literature_block if step == "research" else "")
         result = await runner({"step": step}, ctx)
         # First emit of step/end (so experiment_runner runs the code,
         # then self_heal + retry listeners see the result and queue
