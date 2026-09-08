@@ -226,11 +226,17 @@ _STEP_PROMPTS = {
     ),
     "code": (
         "你是一位 Python 工程师。基于上述建模方案,生成可执行 Python 代码。"
-        "用 ```python 开头,``` 结尾包裹代码。代码使用 numpy/scipy/matplotlib,"
-        "完整可运行,用 print 输出关键数值结果。"
-        "**关键要求**:在代码末尾用 print 输出格式为 `metric_name: value` 的关键指标,"
-        "以便系统自动解析实验结果(例如: `total_cost: 123.45` `avg_wait: 5.6` `vehicle_wear: 0.42`)。"
-        "如对比 baseline 和 proposed 方案,分别输出两组指标。"
+        "**SOTA 关键要求 (审稿人会抓这个!)**:\n"
+        "1. 用 ```python 开头,``` 结尾包裹代码。代码使用 numpy/scipy/matplotlib,"
+        "   完整可运行,用 print 输出关键数值结果。\n"
+        "2. **必须实现并对比至少 1 个 strong baseline** (random / greedy / "
+        "   simple heuristic),与 proposed 方法在**同一脚本**内各自跑一次, "
+        "   **先跑 baseline 输出 baseline metrics,再跑 proposed 输出 proposed metrics**。\n"
+        "3. **代码末尾用 print 输出 `metric_name: value` 格式的关键指标**, "
+        "   格式如 `total_cost: 123.45` `avg_wait: 5.6` `vehicle_wear: 0.42`。\n"
+        "4. **必须包含 `if __name__ == \"__main__\":` 块**,让脚本可直接 `python script.py` 跑出数据。\n"
+        "5. (推荐) 用 matplotlib 出 1-2 张对比图并 plt.savefig 保存。\n"
+        "6. (推荐) 对比表里加一栏 % 改善, 例如 `cost_reduction_pct: 23.5`。"
     ),
     "writing": (
         "你是一位严谨的科研作者。基于上述研究背景与建模,撰写论文摘要。"
@@ -267,10 +273,14 @@ def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) ->
 
 # ----- Step runner -----
 
-def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str]):
+def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
+                      evolution_context: str = ""):
     """Build a step runner for one step."""
     system = _STEP_PROMPTS.get(step, f"你是研究助手,处理步骤 {step}。")
     user = _step_user_prompt(step, problem, prior)
+    # Inject evolution lessons into the system prompt when present
+    if evolution_context:
+        system = system + "\n\n" + evolution_context
     # code step needs MORE tokens (full python program). Writing/research also
     # need headroom for the model to actually finish.
     max_tok = {
@@ -439,6 +449,22 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         mgr.activate(CodeRetryPlugin(max_retries=1))
     except ImportError:
         pass
+    # Evolution: persist self-review lessons to ~/.labagent/evolution.jsonl
+    try:
+        from labagent_evolution import EvolutionPlugin
+        evolution_plugin = EvolutionPlugin(max_entries=20)
+        mgr.activate(evolution_plugin)
+    except ImportError:
+        evolution_plugin = None
+
+    # ---- SELF-EVOLUTION: inject past lessons into the step prompts ----
+    evolution_context = ""
+    if evolution_plugin is not None:
+        past_lessons = evolution_plugin.load_recent_lessons(n=5)
+        if past_lessons:
+            evolution_context = EvolutionPlugin._format_lessons_for_prompt(past_lessons)
+            logger.info("loaded %d past sessions of evolution context (%d chars)",
+                        len(past_lessons), len(evolution_context))
 
     # Replace the default stub runners with real-LLM runners.
     from labagent.plugin.context import Context as _Ctx
@@ -475,7 +501,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     for step in steps:
         ctx.emit("step/start", {"step": step, "run_id": session_id, "problem": problem})
         log.append(EventKind.STEP_START, {"step": step})
-        runner = _make_step_runner(llm_call, step, problem, prior_outputs)
+        runner = _make_step_runner(llm_call, step, problem, prior_outputs, evolution_context)
         result = await runner({"step": step}, ctx)
         # First emit of step/end (so experiment_runner runs the code,
         # then self_heal + retry listeners see the result and queue
@@ -603,15 +629,39 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
 
     # Write a paper.md-style summary
     paper_md = _build_paper(problem, results, total_tokens, profile_path.stem,
-                            data_analyzer=data_analyzer)
+                            data_analyzer=data_analyzer, llm_call=llm_call)
     paper_path = out_root / "paper.md"
     paper_path.write_text(paper_md, encoding="utf-8")
 
-    # Emit session/end with paper_md so self_reviewer + latex_writer fire
+    # ---- SELF-REVIEW: explicitly call the reviewer NOW so the result is
+    # available for the evolution plugin. The plugin will still see the
+    # session/end event (and persist to memory), but the explicit call
+    # ensures we have a review to inject.
+    review_payload = None
+    try:
+        from labagent_self_reviewer import SelfReviewerPlugin
+        # Use the configured llm_call (real LLM, not the diagnostic one)
+        sr = SelfReviewerPlugin(llm_call=llm_call,
+                                out_dir=out_root / "reviews")
+        # We don't need to call setup() because we just want .review_paper()
+        review_payload = sr.review_paper(paper_md, run_id=session_id)
+        # Persist
+        (out_root / "reviews" / f"{session_id}-review.json").write_text(
+            json.dumps(review_payload, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+        logger.info("self-review: %s (scores=%s)",
+                    review_payload.get("recommendation"),
+                    review_payload.get("scores"))
+    except Exception as e:
+        logger.warning("self-review pre-step failed: %s", e)
+        review_payload = None
+
+    # Emit session/end with paper_md + review so plugins can persist
     ctx.emit("session/end", {
         "run_id": session_id,
         "paper_md": paper_md,
         "paper_path": str(paper_path),
+        "review": review_payload,
         "stage_results": {
             s: {"status": "failed" if "error" in r else "completed",
                 "score": None,
@@ -622,6 +672,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     log.append(EventKind.SESSION_END, {
         "run_id": session_id,
         "total_tokens": total_tokens,
+        "review_rec": (review_payload or {}).get("recommendation", "unknown"),
     })
 
     # Persist captured events as evidence
@@ -664,7 +715,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
 
 
 def _build_paper(problem: str, results: dict, total_tokens: int, profile: str,
-                 data_analyzer=None) -> str:
+                 data_analyzer=None, llm_call=None) -> str:
     """Compose a single Markdown summarizing the run output as a paper draft.
 
     Structure follows a real paper (not a step-by-step log):
@@ -746,7 +797,14 @@ def _build_paper(problem: str, results: dict, total_tokens: int, profile: str,
     # (not LLM-fabricated percentages). This is the key "no hallucination"
     # section: every figure here came from a real subprocess run.
     if data_analyzer is not None and data_analyzer.collected:
-        lines += [data_analyzer.build_results_md(), "---", ""]
+        try:
+            lines += [data_analyzer.build_results_with_narrative(
+                problem=problem, llm_call=llm_call,
+            ), "---", ""]
+        except Exception as e:
+            import logging as _logging
+            _logging.getLogger("labagent").warning("results narrative failed: %s", e)
+            lines += [data_analyzer.build_results_md(), "---", ""]
     else:
         lines += [
             "## 4. Results & Analysis", "",

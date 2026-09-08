@@ -206,3 +206,53 @@ class DataAnalyzerPlugin:
         lines.append(self.build_table())
         lines.append("")
         return "\n".join(lines)
+
+    def build_results_with_narrative(
+        self,
+        problem: str,
+        llm_call,
+        header: str = "## 4. Results & Analysis",
+        max_narrative_words: int = 200,
+    ) -> str:
+        """Like build_results_md but adds an LLM-generated narrative.
+
+        The narrative is grounded in the actual numbers: the LLM is shown
+        the table and asked to interpret it (no fabrication allowed —
+        must cite specific numbers from the table).
+        """
+        if not self.collected:
+            return self.build_results_md(header)
+        # First, get the data table
+        data_block = self.build_results_md("")
+        # Ask the LLM to interpret
+        user_prompt = (
+            f"【研究问题】{problem}\n\n"
+            f"【真实实验数据表格】\n{data_block}\n\n"
+            "请基于**上述真实数据**撰写一段 Results & Discussion 叙述(150-200 字,中文),"
+            "包含:① 数据呈现的关键对比;② 改善幅度的实际意义(是否显著);"
+            "③ 该方法有效或失效的原因(基于数据推断)。\n"
+            "**严格要求**:所有数字必须来自上述表格,不要编造任何未在表格中出现的指标或百分比。"
+        )
+        try:
+            resp = llm_call(
+                "你是一位严谨的科研分析专家。基于真实实验数据写 Results & Discussion 段,严禁编造数字。",
+                user_prompt,
+                max_tokens=1500,
+            )
+            content = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
+            # Strip any thinking patterns
+            content = re.sub(
+                r"^(Sure|OK|The user|Let me|Counting|Now).*?(?=\n\n|\n#|\Z)",
+                "", content, count=1, flags=re.DOTALL,
+            ).strip()
+        except Exception as e:
+            content = f"_(narrative generation failed: {e})_"
+        # Compose
+        return (
+            f"{header}\n\n"
+            f"**Total runs analyzed**: {len(self.collected)}\n\n"
+            f"### 4.1 Metrics table\n\n"
+            f"{self.build_table()}\n\n"
+            f"### 4.2 Discussion\n\n"
+            f"{content}\n"
+        )
