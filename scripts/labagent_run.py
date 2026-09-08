@@ -274,13 +274,16 @@ def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) ->
 # ----- Step runner -----
 
 def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
-                      evolution_context: str = ""):
+                      evolution_context: str = "", grounding_block: str = ""):
     """Build a step runner for one step."""
     system = _STEP_PROMPTS.get(step, f"你是研究助手,处理步骤 {step}。")
     user = _step_user_prompt(step, problem, prior)
     # Inject evolution lessons into the system prompt when present
     if evolution_context:
         system = system + "\n\n" + evolution_context
+    # Inject dataset metadata into code step user prompt
+    if step == "code" and grounding_block:
+        user = user + "\n\n" + grounding_block
     # code step needs MORE tokens (full python program). Writing/research also
     # need headroom for the model to actually finish.
     max_tok = {
@@ -456,6 +459,34 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         mgr.activate(evolution_plugin)
     except ImportError:
         evolution_plugin = None
+    # Multi-seed: re-run code with N different seeds for statistical rigor
+    try:
+        from labagent_multi_seed import MultiSeedPlugin
+        mgr.activate(MultiSeedPlugin(n_seeds=3, timeout_s=60))
+    except ImportError:
+        pass
+    # Data grounding: inject real dataset info into code step prompts
+    try:
+        from labagent_data_grounding import DataGroundingPlugin
+        grounding_plugin = DataGroundingPlugin(data_dir=_ROOT / "pilot_data")
+        mgr.activate(grounding_plugin)
+    except ImportError:
+        grounding_plugin = None
+    # Self-refine: if review scores < threshold, trigger re-generation
+    try:
+        from labagent_self_refine import SelfRefinePlugin
+        refine_plugin = SelfRefinePlugin(llm_call=llm_call, threshold=3,
+                                         max_iterations=2, out_dir=out_root / "refine")
+        mgr.activate(refine_plugin)
+    except ImportError:
+        refine_plugin = None
+    # Ablation executor: generate and run ablated code variants
+    try:
+        from labagent_ablation_executor import AblationExecutorPlugin
+        mgr.activate(AblationExecutorPlugin(llm_call=llm_call, timeout_s=60,
+                                            out_dir=out_root / "ablations"))
+    except ImportError:
+        pass
 
     # ---- SELF-EVOLUTION: inject past lessons into the step prompts ----
     evolution_context = ""
@@ -498,10 +529,18 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
     prior_outputs: dict[str, str] = {}
     results: dict[str, dict] = {}
     total_tokens = 0
+    # Pre-load dataset block for code step grounding
+    grounding_block = ""
+    if grounding_plugin is not None:
+        try:
+            grounding_block = grounding_plugin.get_dataset_block()
+        except Exception:
+            grounding_block = ""
     for step in steps:
         ctx.emit("step/start", {"step": step, "run_id": session_id, "problem": problem})
         log.append(EventKind.STEP_START, {"step": step})
-        runner = _make_step_runner(llm_call, step, problem, prior_outputs, evolution_context)
+        runner = _make_step_runner(llm_call, step, problem, prior_outputs,
+                                   evolution_context, grounding_block)
         result = await runner({"step": step}, ctx)
         # First emit of step/end (so experiment_runner runs the code,
         # then self_heal + retry listeners see the result and queue
@@ -695,6 +734,68 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
             json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
         )
 
+    # ---- SELF-REFINE LOOP: if review scores < threshold, re-run code +
+    # writing with review-aware prompts. This is the "self-evolution" core:
+    # the system reads its own mistakes and fixes them automatically.
+    if refine_plugin is not None and review_payload is not None:
+        scores = review_payload.get("scores") or {}
+        avg = sum(scores.values()) / len(scores) if scores else 0
+        if avg < 3:
+            print(f"\n  ⚡ Self-refine triggered (avg_score={avg:.1f} < 3)")
+            code_rw, writing_rw = refine_plugin.get_refine_prompts(review_payload)
+            # Re-run code step with review-aware prompt
+            print("    ↻ Re-generating code with review feedback...")
+            try:
+                resp = llm_call(code_rw, problem, max_tokens=8000)
+                new_code = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
+                from step_postprocess import process_step as _ps
+                processed = _ps("code", new_code)
+                code_content = processed.get("code", new_code)
+                # Re-run experiment
+                from labagent_experiment_runner.plugin import _extract_code
+                from labagent_experiment_runner.plugin import ExperimentRunnerPlugin
+                code_block = _extract_code(code_content)
+                if code_block:
+                    runner_inst = ExperimentRunnerPlugin(timeout_s=60)
+                    ev = runner_inst._run_code(code_block, run_id=f"{session_id}-refine")
+                    if ev["returncode"] == 0:
+                        results["code"] = {
+                            "output": code_content,
+                            "processed": processed,
+                            "raw_output": new_code,
+                            "tokens": resp.get("usage", {}).get("total_tokens", 0),
+                            "returncode": 0,
+                        }
+                        prior_outputs["code"] = code_content
+                        total_tokens += resp.get("usage", {}).get("total_tokens", 0)
+                        print(f"    ✓ Re-experiment succeeded (rc=0)")
+                        # Re-collect data
+                        if data_analyzer is not None:
+                            data_analyzer._on_experiment({
+                                "run_id": f"{session_id}-refine",
+                                "returncode": 0,
+                                "stdout": ev.get("stdout", ""),
+                            })
+            except Exception as e:
+                logger.warning("refine code re-gen failed: %s", e)
+                print(f"    ✗ Code re-generation failed: {e}")
+            # Re-write paper
+            paper_md = _build_paper(problem, results, total_tokens, profile_path.stem,
+                                    data_analyzer=data_analyzer, llm_call=llm_call)
+            paper_path.write_text(paper_md, encoding="utf-8")
+            # Re-review
+            try:
+                sr2 = SelfReviewerPlugin(llm_call=llm_call, out_dir=out_root / "reviews")
+                review_payload = sr2.review_paper(paper_md, run_id=f"{session_id}-refine")
+                (out_root / "reviews" / f"{session_id}-refine-review.json").write_text(
+                    json.dumps(review_payload, ensure_ascii=False, indent=2), encoding="utf-8",
+                )
+                new_scores = review_payload.get("scores") or {}
+                new_avg = sum(new_scores.values()) / len(new_scores) if new_scores else 0
+                print(f"    📊 Re-review: avg_score {avg:.1f} → {new_avg:.1f}")
+            except Exception as e:
+                logger.warning("refine re-review failed: %s", e)
+
     print(f"\n=== 落盘 ===\n  paper: {paper_path}\n  session: {log.path}\n  metrics: {out_root/'metrics'}\n  reviews: {out_root/'reviews'}\n  latex: {out_root/'latex'}\n  evidence: {evidence_dir}\n  directions: {out_root/'directions'}\n  ablations: {out_root/'ablations'}")
     print(f"  total tokens: {total_tokens}")
     if exp_events:
@@ -805,6 +906,11 @@ def _build_paper(problem: str, results: dict, total_tokens: int, profile: str,
             import logging as _logging
             _logging.getLogger("labagent").warning("results narrative failed: %s", e)
             lines += [data_analyzer.build_results_md(), "---", ""]
+        # Add statistical summary if multi-seed data available
+        if data_analyzer is not None:
+            stats_section = data_analyzer.build_stats_summary()
+            if stats_section:
+                lines += [stats_section, "---", ""]
     else:
         lines += [
             "## 4. Results & Analysis", "",

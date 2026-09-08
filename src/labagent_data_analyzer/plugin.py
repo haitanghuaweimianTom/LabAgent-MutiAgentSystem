@@ -256,3 +256,55 @@ class DataAnalyzerPlugin:
             f"### 4.2 Discussion\n\n"
             f"{content}\n"
         )
+
+    def build_stats_summary(self, header: str = "### 4.3 Statistical Summary") -> str:
+        """Compute mean±std across multiple seeds for each metric.
+
+        Groups collected entries by run_id prefix (e.g. "run#1", "run#2"
+        from the same session), then computes per-metric statistics.
+        Returns a markdown table with: metric | mean | std | n | 95% CI.
+        """
+        if len(self.collected) < 2:
+            return ""
+        # Group by run_id (strip trailing #N suffix)
+        import re as _re
+        groups: dict[str, list[dict]] = {}
+        for entry in self.collected:
+            rid = entry.get("run_id", "run")
+            # Normalize: "quick-xxx#1" → "quick-xxx"
+            base_id = _re.sub(r"#\d+$", "", rid)
+            groups.setdefault(base_id, []).append(entry)
+        # Only compute stats for groups with >1 entry (multi-seed runs)
+        stat_groups = {k: v for k, v in groups.items() if len(v) > 1}
+        if not stat_groups:
+            return ""
+        lines = [header, ""]
+        lines.append("| Metric | Mean | Std | n | 95% CI |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for group_name, entries in stat_groups.items():
+            # Collect all metric keys
+            all_keys: list[str] = []
+            for e in entries:
+                for k in e["metrics"]:
+                    if k not in all_keys:
+                        all_keys.append(k)
+            for key in all_keys:
+                values = [e["metrics"][key] for e in entries if key in e["metrics"]]
+                if len(values) < 2:
+                    continue
+                n = len(values)
+                mean = sum(values) / n
+                var = sum((x - mean) ** 2 for x in values) / (n - 1) if n > 1 else 0
+                std = var ** 0.5
+                sem = std / (n ** 0.5)
+                # t-critical for 95% CI (df = n-1)
+                t_crit = {2: 4.303, 3: 2.776, 4: 2.132}.get(n - 1, 2.0)
+                ci_low = mean - t_crit * sem
+                ci_high = mean + t_crit * sem
+                lines.append(
+                    f"| {key} | {mean:.4f} | {std:.4f} | {n} | "
+                    f"[{ci_low:.4f}, {ci_high:.4f}] |"
+                )
+        if len(lines) <= 4:  # Only header rows, no data
+            return ""
+        return "\n".join(lines)
