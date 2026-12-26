@@ -41,3 +41,7 @@ pytest-asyncio>=0.23.0
 # 工作流编排（LangGraph）
 langgraph>=0.2.0,<0.3.0
 langchain-core>=0.3.0
+
+# Physical unit consistency & MILP solver codegen
+pint>=0.22
+pulp>=2.7

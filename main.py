@@ -47,6 +47,14 @@ def main():
     )
     parser.add_argument('--auto', action='store_true',
                        help='全自动生成论文（推荐）')
+    parser.add_argument('--workflow', type=str, default=None,
+                       choices=['auto', 'mcm', 'research'],
+                       help='工作流调度类型: mcm (数学建模竞赛), research (前沿学术科研), auto (自动识别)')
+    parser.add_argument('--problem', type=str, default=None,
+                       help='研究课题或数学建模赛题描述')
+    parser.add_argument('--provider', type=str, default='auto',
+                       choices=['auto', 'minimax', 'spark', 'deepseek', 'mock'],
+                       help='指定 LLM 提供商 (默认: auto，支持 mock 快速干跑)')
     parser.add_argument('--template', type=str, default='math_modeling',
                        choices=['math_modeling', 'coursework', 'financial_analysis',
                                 'neurips_2024', 'iclr_2024', 'icml_2024', 'aaai_2024',
@@ -63,10 +71,18 @@ def main():
     args = parser.parse_args()
 
     print("\n" + "="*70)
-    print("数学建模论文自动生成系统 v2.0")
+    print("数学建模论文自动生成系统 (LabAgent 2.0)")
     print("="*70)
 
-    if args.auto:
+    if args.workflow or args.problem:
+        run_workflow_router(
+            problem=args.problem,
+            workflow_type=args.workflow or "auto",
+            provider=args.provider,
+            output_dir=args.output_dir,
+            input_dir=args.input_dir,
+        )
+    elif args.auto:
         run_auto_generation(
             output_dir=args.output_dir,
             template_name=args.template,
@@ -75,18 +91,52 @@ def main():
         )
     else:
         print("\n使用方法:")
-        print("  python main.py --auto                              # 全自动生成数学建模论文")
-        print("  python main.py --auto --template coursework        # 生成课程作业论文")
-        print("  python main.py --auto --template financial_analysis # 生成金融分析报告")
-        print("  python main.py --auto --template neurips_2024      # 生成 NeurIPS 2024 论文")
-        print("  python main.py --auto --template iclr_2024         # 生成 ICLR 2024 论文")
-        print("  python main.py --auto --template icml_2024         # 生成 ICML 2024 论文")
-        print("  python main.py --auto --template aaai_2024         # 生成 AAAI 2024 论文")
-        print("  python main.py --auto --template ieee_conference   # 生成 IEEE 会议论文")
-        print("  python main.py --auto --template acm_sigconf       # 生成 ACM SIGCONF 论文")
-        print("  python main.py --auto --template springer_lncs    # 生成 Springer LNCS 论文")
-        print("  python main.py --auto --template research_survey   # 生成文献综述论文")
-        print("\n推荐使用 --auto 模式，系统将自动完成所有工作")
+        print("  【双轨全新工作流 (LabAgent 2.0)】:")
+        print("    python main.py --workflow mcm --problem \"城市单车动态调度优化模型\"")
+        print("    python main.py --workflow research --problem \"因果图表征学习与消融实验\"")
+        print("    python main.py --workflow auto --problem \"赛题描述...\"")
+        print("\n  【经典模板工作流】:")
+        print("    python main.py --auto                              # 全自动生成数学建模论文")
+        print("    python main.py --auto --template neurips_2024      # 生成 NeurIPS 2024 论文")
+        print("    python main.py --auto --template coursework        # 生成课程作业论文")
+
+
+def run_workflow_router(problem: str = None, workflow_type: str = "auto", provider: str = "auto", output_dir: str = "experiments/runs", input_dir: str = None):
+    """运行 LabAgent 2.0 统一双轨工作流"""
+    from src.workflow.router import UnifiedWorkflowRouter
+    from src.llm.gateway import UnifiedLLMGateway
+
+    work_dir = Path(input_dir) if input_dir else Path('.')
+    if not problem:
+        problem_file = detect_problem_file(work_dir)
+        if problem_file and problem_file.exists():
+            problem = problem_file.read_text(encoding="utf-8")
+        else:
+            problem = "基于运筹优化与数据分析的城市动态调度数学模型研究"
+
+    print(f"\n[LabAgent 2.0] 启动统一工作流路由...")
+    print(f"  工作流类型: {workflow_type}")
+    print(f"  模型提供商: {provider}")
+    print(f"  问题预览: {problem[:100]}...")
+    print(f"  输出根目录: {output_dir}")
+
+    gateway = UnifiedLLMGateway(default_provider=provider)
+    router = UnifiedWorkflowRouter(gateway=gateway, base_runs_dir=output_dir)
+    result = router.execute_sync(
+        problem=problem,
+        workflow_type=workflow_type,
+    )
+
+    print("\n" + "="*70)
+    print("论文生成全流程完成！")
+    print(f"  运行 ID: {result.run_id}")
+    print(f"  执行工作流: {result.workflow_type}")
+    print(f"  成功状态: {'成功' if result.success else '失败'}")
+    print(f"  运行目录: {result.run_dir}")
+    print(f"  论文路径: {result.artifacts.get('paper_md', 'N/A')}")
+    print(f"  运行清单: {result.artifacts.get('run_manifest', 'N/A')}")
+    print("="*70)
+
 
 
 def run_auto_generation(output_dir: str = 'work', template_name: str = 'math_modeling', use_critique: bool = True, input_dir: str = None):

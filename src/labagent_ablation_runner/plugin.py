@@ -68,10 +68,12 @@ class AblationRunnerPlugin:
     inject = ["llm_call"]
 
     def __init__(self, llm_call: Callable = None, out_dir: Path | str = None,
-                 max_proposals: int = 2) -> None:
+                 max_proposals: int = 2, baseline_only: bool = False) -> None:
         self._llm = llm_call
         self._out_dir = Path(out_dir) if out_dir else (Path.cwd() / ".ablations")
         self._max = max_proposals
+        self._baseline_only = baseline_only
+        self._proposed_runs: set[str] = set()
         self._ctx: Optional[Context] = None
 
     def setup(self, ctx: Context) -> None:
@@ -86,6 +88,12 @@ class AblationRunnerPlugin:
         if payload.get("returncode") != 0:
             return
         run_id = payload.get("run_id", "run")
+        if self._baseline_only:
+            if not payload.get("is_baseline"):
+                return
+            if run_id in self._proposed_runs:
+                return
+            self._proposed_runs.add(run_id)
         stdout = payload.get("stdout", "")
         # Get the original code (for context) - might be in another field
         # We'll just propose based on stdout; downstream knows more.
@@ -100,6 +108,7 @@ class AblationRunnerPlugin:
         ev = {
             "run_id": run_id,
             "baseline_output": stdout[:2000],
+            "code": payload.get("code", ""),
             "proposals": proposals,
         }
         (self._out_dir / f"{run_id}-ablation.json").write_text(

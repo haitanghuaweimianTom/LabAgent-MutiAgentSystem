@@ -130,7 +130,17 @@ class DataAnalyzerPlugin:
         # Store each group as a separate "run" so build_table can compare
         for i, group in enumerate(groups):
             label = group.get("label") or f"{run_id}#{i+1}"
-            entry = {"run_id": label, "metrics": group["metrics"], "ts": payload.get("duration_s", 0)}
+            entry = {
+                "run_id": label,
+                "metrics": group["metrics"],
+                "ts": payload.get("duration_s", 0),
+                "source_run_id": run_id,
+                "group_label": group.get("label"),
+                "seed": payload.get("seed"),
+                "ablation_name": payload.get("ablation_name"),
+                "is_seed": bool(payload.get("is_seed")),
+                "is_ablation": bool(payload.get("is_ablation")),
+            }
             self.collected.append(entry)
         (self._out_dir / "metrics_table.json").write_text(
             json.dumps(self.collected, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -147,19 +157,22 @@ class DataAnalyzerPlugin:
         """
         if not self.collected:
             return "_(no successful experiment runs)_"
+        primary = [e for e in self.collected
+                   if not e.get("is_seed") and not e.get("is_ablation")]
+        entries = primary or self.collected
         keys: list[str] = []
-        for e in self.collected:
+        for e in entries:
             for k in e["metrics"]:
                 if k not in keys:
                     keys.append(k)
         if not keys:
             return "_(no metrics parsed)_"
-        baseline = self.collected[0]["metrics"]
+        baseline = entries[0]["metrics"]
         rows = []
         # Use the run_id as label; first run tagged baseline
         rows.append("| run_id | " + " | ".join(keys) + " |")
         rows.append("| --- | " + " | ".join(["---"] * len(keys)) + " |")
-        for i, entry in enumerate(self.collected):
+        for i, entry in enumerate(entries):
             tag = entry["run_id"] if i > 0 else f"{entry['run_id']} (baseline)"
             cells = [tag]
             for k in keys:
@@ -260,29 +273,30 @@ class DataAnalyzerPlugin:
     def build_stats_summary(self, header: str = "### 4.3 Statistical Summary") -> str:
         """Compute mean±std across multiple seeds for each metric.
 
-        Groups collected entries by run_id prefix (e.g. "run#1", "run#2"
-        from the same session), then computes per-metric statistics.
-        Returns a markdown table with: metric | mean | std | n | 95% CI.
+        Prefers explicit `seed` tags from MultiSeedPlugin; falls back to
+        grouping by run_id (strip trailing #N) for legacy callers.
         """
-        if len(self.collected) < 2:
-            return ""
-        # Group by run_id (strip trailing #N suffix)
-        import re as _re
-        groups: dict[str, list[dict]] = {}
-        for entry in self.collected:
-            rid = entry.get("run_id", "run")
-            # Normalize: "quick-xxx#1" → "quick-xxx"
-            base_id = _re.sub(r"#\d+$", "", rid)
-            groups.setdefault(base_id, []).append(entry)
-        # Only compute stats for groups with >1 entry (multi-seed runs)
+        seed_entries = [e for e in self.collected if e.get("seed") is not None]
+        if seed_entries:
+            groups: dict[str, list[dict]] = {}
+            for entry in seed_entries:
+                key = entry.get("group_label") or entry.get("run_id", "run")
+                groups.setdefault(key, []).append(entry)
+        else:
+            groups = {}
+            for entry in self.collected:
+                rid = entry.get("run_id", "run")
+                base_id = _re.sub(r"#\d+$", "", rid)
+                groups.setdefault(base_id, []).append(entry)
         stat_groups = {k: v for k, v in groups.items() if len(v) > 1}
         if not stat_groups:
             return ""
-        lines = [header, ""]
-        lines.append("| Metric | Mean | Std | n | 95% CI |")
-        lines.append("| --- | --- | --- | --- | --- |")
+        lines = [header, "",
+                 "Results below are aggregated over independent random seeds "
+                 "(mean ± std, 95% t-interval).", "",
+                 "| Group | Metric | Mean | Std | n | 95% CI |",
+                 "| --- | --- | ---: | ---: | ---: | --- |"]
         for group_name, entries in stat_groups.items():
-            # Collect all metric keys
             all_keys: list[str] = []
             for e in entries:
                 for k in e["metrics"]:
@@ -294,17 +308,52 @@ class DataAnalyzerPlugin:
                     continue
                 n = len(values)
                 mean = sum(values) / n
-                var = sum((x - mean) ** 2 for x in values) / (n - 1) if n > 1 else 0
+                var = sum((x - mean) ** 2 for x in values) / (n - 1)
                 std = var ** 0.5
                 sem = std / (n ** 0.5)
-                # t-critical for 95% CI (df = n-1)
                 t_crit = {2: 4.303, 3: 2.776, 4: 2.132}.get(n - 1, 2.0)
                 ci_low = mean - t_crit * sem
                 ci_high = mean + t_crit * sem
                 lines.append(
-                    f"| {key} | {mean:.4f} | {std:.4f} | {n} | "
+                    f"| {group_name} | {key} | {mean:.4f} | {std:.4f} | {n} | "
                     f"[{ci_low:.4f}, {ci_high:.4f}] |"
                 )
-        if len(lines) <= 4:  # Only header rows, no data
+        if len(lines) <= 6:
             return ""
         return "\n".join(lines)
+
+    def build_ablation_table(self, header: str = "### 4.4 Ablation Study") -> str:
+        """Compare baseline against executed ablation variants."""
+        ablations = [e for e in self.collected if e.get("is_ablation")]
+        if not ablations:
+            return ""
+        base_candidates = [e for e in self.collected
+                           if not e.get("is_ablation") and not e.get("is_seed")]
+        baseline = (base_candidates or self.collected)[0]
+        keys = list(baseline["metrics"].keys())
+        for e in ablations:
+            for k in e["metrics"]:
+                if k not in keys:
+                    keys.append(k)
+        rows = [header, "", "| Variant | " + " | ".join(keys) + " |",
+                "| --- | " + " | ".join(["---:"] * len(keys)) + " |"]
+        cells = ["baseline (full)"]
+        for k in keys:
+            v = baseline["metrics"].get(k)
+            cells.append(f"{v:g}" if v is not None else "—")
+        rows.append("| " + " | ".join(cells) + " |")
+        base = baseline["metrics"]
+        for e in ablations:
+            cells = [str(e.get("ablation_name") or e["run_id"])]
+            for k in keys:
+                v = e["metrics"].get(k)
+                if v is None:
+                    cells.append("—")
+                elif k in base and base[k] != 0:
+                    diff = (v - base[k]) / abs(base[k]) * 100
+                    cells.append(f"{v:g} ({diff:+.1f}%)")
+                else:
+                    cells.append(f"{v:g}")
+            rows.append("| " + " | ".join(cells) + " |")
+        rows.append("")
+        return "\n".join(rows)

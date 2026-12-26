@@ -3,7 +3,7 @@
 ## 0. 测试环境
 
 - LLM: **MiniMax-M3 (xfyun)** via opencode `packy4` provider (`https://113.45.216.217/v1`)
-  - 完整 API key: `sk-YnTdrnjbIGxocV26we1D3txGUKj8bfv2BbZyZfzSm7ba04Ew`
+  - 完整 API key: `***REDACTED***`
   - 工作模式: auto-fallback chain `["minimax", "minimax-local", "deepseek", "spark"]`
   - max_tokens per step: code=4000, others=2000
   - 推理模式: 当 `content` 空时自动回退到 `reasoning_content` (reasoning model 习惯)

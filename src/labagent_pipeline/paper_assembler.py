@@ -1,0 +1,251 @@
+"""Assemble a structured, evidence-grounded paper from pipeline outputs.
+
+Every quantitative statement in the Results section comes from real
+subprocess executions captured by DataAnalyzerPlugin; references come
+only from real arxiv search results. No fabricated numbers or citations.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+_THINKING_MARKERS = (
+    "Let me ", "The user ", "I need to ", "The user wants", "Counting",
+    "Now I ", "Sure,", "Sure!", "I will ",
+)
+
+
+def clean_body(text: str) -> str:
+    """Strip leading reasoning-model thinking traces from a step output."""
+    if not text:
+        return ""
+    lines = str(text).strip().splitlines()
+    while lines and any(lines[0].lstrip().startswith(m) for m in _THINKING_MARKERS):
+        lines.pop(0)
+    body = "\n".join(lines).strip()
+    if any(m in body for m in ("Let me ", "The user is", "I need to")):
+        return ""
+    return body
+
+
+def _format_modeling(body: str) -> str:
+    """Pretty-print a JSON modeling spec as readable methodology text."""
+    try:
+        obj = json.loads(body)
+    except Exception:
+        return clean_body(body)
+    if not isinstance(obj, dict):
+        return clean_body(body)
+    lines: list[str] = []
+    for sp in obj.get("sub_problems") or []:
+        if isinstance(sp, dict):
+            lines.append(f"**{sp.get('id', 'Sub-problem')}**: {sp.get('description', '')}")
+            if sp.get("model_type"):
+                lines.append(f"- Model type: `{sp['model_type']}`")
+            if sp.get("formulation"):
+                lines.append(f"- Formulation: {sp['formulation']}")
+    assumptions = obj.get("assumptions") or []
+    if assumptions:
+        lines.append("")
+        lines.append("**Assumptions**")
+        for a in assumptions:
+            lines.append(f"- {a}")
+    notation = obj.get("notation") or {}
+    if isinstance(notation, dict) and notation:
+        lines.append("")
+        lines.append("**Notation**")
+        for k, v in notation.items():
+            lines.append(f"- `{k}`: {v}")
+    return "\n".join(lines) if lines else clean_body(body)
+
+
+def _references_from_literature(literature: list[dict]) -> tuple[str, str]:
+    """Return (related_work_section, references_section) from real papers."""
+    if not literature:
+        return "", ""
+    related = ["## 2. Related Work", "",
+               "The following recent publications were retrieved from arXiv and "
+               "used as the basis for gap analysis; each is cited by its real record.", ""]
+    refs = ["## References", ""]
+    for i, p in enumerate(literature, 1):
+        title = (p.get("title") or "").strip().replace("\n", " ")
+        authors = p.get("authors") or []
+        author_str = ", ".join(authors[:3]) + (" et al." if len(authors) > 3 else "")
+        year = p.get("year") or "n.d."
+        url = p.get("url") or ""
+        related.append(f"[{i}] {author_str} ({year}). **{title}**." +
+                       (f" {p.get('abstract', '')[:220]}..." if p.get("abstract") else ""))
+        refs.append(f"[{i}] {author_str} ({year}). {title}. {url}")
+    related.append("")
+    refs.append("")
+    return "\n".join(related), "\n".join(refs)
+
+
+def _setup_section(problem: str, exp_events: list[dict], data_analyzer: Any) -> str:
+    lines = [
+        "## 4. Experimental Setup", "",
+        f"**Task**: {problem.strip()[:300]}", "",
+        "**Execution protocol**: The generated Python program is executed in an isolated "
+        "subprocess with a fixed wall-clock timeout. All reported metrics are parsed "
+        "from the program's actual stdout; no metric is manually supplied by the language model.",
+    ]
+    ok = [e for e in (exp_events or []) if e.get("returncode") == 0]
+    seeds = sorted({e.get("seed") for e in (exp_events or []) if e.get("seed") is not None})
+    ablations = sorted({e.get("ablation_name") for e in (exp_events or [])
+                        if e.get("ablation_name")})
+    lines.append(f"- Successful executions: {len(ok)}")
+    if seeds:
+        lines.append(f"- Random seeds: {', '.join(str(s) for s in seeds)} "
+                     f"(n = {len(seeds)})")
+    if ablations:
+        lines.append(f"- Ablation variants: {', '.join(str(a) for a in ablations)}")
+    if data_analyzer is not None and getattr(data_analyzer, "collected", None):
+        metrics = []
+        for e in data_analyzer.collected:
+            for k in e.get("metrics", {}):
+                if k not in metrics:
+                    metrics.append(k)
+        if metrics:
+            lines.append(f"- Metrics extracted: {', '.join('`' + m + '`' for m in metrics)}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _appendix_section(results: dict, code_path: str = "", max_lines: int = 120) -> str:
+    code = (results.get("code") or {}).get("output", "")
+    if code.startswith("```"):
+        code = re.sub(r"^```[A-Za-z0-9_+]*\n", "", code)
+        code = re.sub(r"\n```\s*$", "", code)
+    if not code.strip():
+        return ""
+    lines = code.splitlines()
+    shown = "\n".join(lines[:max_lines])
+    suffix = f"\n\n... _({len(lines) - max_lines} lines omitted; full script: `{code_path}`)_" \
+        if len(lines) > max_lines else ""
+    return ("## Appendix A. Implementation\n\n"
+            "```python\n" + shown + "\n```" + suffix + "\n")
+
+
+def assemble_paper(
+    *,
+    problem: str,
+    results: dict[str, dict],
+    data_analyzer: Any = None,
+    literature: Optional[list[dict]] = None,
+    directions: Optional[list[dict]] = None,
+    review: Optional[dict] = None,
+    audit: Optional[dict] = None,
+    exp_events: Optional[list[dict]] = None,
+    llm_call: Any = None,
+    code_path: str = "",
+    run_id: str = "",
+) -> str:
+    """Produce a publication-shaped Markdown paper grounded in real evidence."""
+    title = problem.strip().splitlines()[0][:100].rstrip() or "LabAgent Generated Paper"
+    exp_events = exp_events or []
+    sections: list[str] = [f"# {title}", ""]
+
+    # Abstract
+    if "writing" in results:
+        w = results["writing"]
+        proc = w.get("processed") or {}
+        abstract = clean_body(proc.get("abstract") or w.get("output", ""))
+        if abstract:
+            sections += ["## Abstract", "", abstract, ""]
+            kws = proc.get("keywords") or []
+            if kws:
+                sections += [f"**Keywords:** {'; '.join(kws)}", ""]
+
+    # 1. Introduction
+    if "research" in results:
+        body = clean_body(results["research"].get("output", ""))
+        if body:
+            sections += ["## 1. Introduction", "", body, ""]
+
+    # 2. Related Work (real arxiv records)
+    related, refs = _references_from_literature(literature or [])
+    if related:
+        sections += [related, ""]
+
+    # 3. Methodology
+    method_parts: list[str] = ["## 3. Methodology", ""]
+    if directions:
+        best = max(directions, key=lambda d: (
+            (d.get("novelty") or 0) + (d.get("feasibility") or 0) + (d.get("impact") or 0)
+        ))
+        method_parts.append(f"**Selected research direction**: {best.get('title', 'n/a')}")
+        method_parts.append("")
+    if "modeling" in results:
+        m = results["modeling"]
+        proc = m.get("processed") or {}
+        body = _format_modeling(proc.get("formulation") or m.get("output", ""))
+        if body:
+            method_parts += [body, ""]
+    if len(method_parts) > 2:
+        sections += method_parts
+
+    # 4. Experimental Setup
+    sections += [_setup_section(problem, exp_events, data_analyzer), ""]
+
+    # 5. Results & Analysis
+    if data_analyzer is not None and getattr(data_analyzer, "collected", None):
+        results_block = []
+        try:
+            results_block.append(data_analyzer.build_results_with_narrative(
+                problem=problem, llm_call=llm_call, header="## 5. Results & Analysis",
+            ))
+        except Exception:
+            results_block.append(data_analyzer.build_results_md("## 5. Results & Analysis"))
+        results_block[0] = (results_block[0]
+                            .replace("### 4.1 Metrics table", "### 5.1 Metrics table")
+                            .replace("### 4.2 Discussion", "### 5.2 Discussion"))
+        stats = data_analyzer.build_stats_summary("### 5.3 Statistical Significance")
+        if stats:
+            results_block.append(stats)
+        ablation = data_analyzer.build_ablation_table("### 5.4 Ablation Study")
+        if ablation:
+            results_block.append(ablation)
+        sections += ["\n\n".join(results_block), ""]
+    else:
+        sections += ["## 5. Results & Analysis", "",
+                     "_No successful experiment runs were captured; "
+                     "quantitative results are unavailable._", ""]
+
+    # 6. Discussion & Limitations
+    disc = ["## 6. Discussion & Limitations", ""]
+    if "debate" in results:
+        body = clean_body(results["debate"].get("output", ""))
+        if body:
+            disc += ["**Identified risks**:", "", body, ""]
+    if review and review.get("major_issues"):
+        disc += ["**Reviewer feedback (major issues)**:", ""]
+        for issue in review["major_issues"][:6]:
+            disc.append(f"- {issue}")
+        disc.append("")
+    if audit and audit.get("total_claims"):
+        disc.append(
+            f"**Evidence audit**: {audit.get('verified_count', 0)}/{audit['total_claims']} "
+            f"quantitative claims linked to executed evidence; "
+            f"unsupported claim rate {float(audit.get('unsupported_claim_rate', 0)) * 100:.1f}%."
+        )
+        disc.append("")
+    if len(disc) > 2:
+        sections += disc
+
+    # 7. Conclusion
+    if "compile" in results:
+        body = clean_body(results["compile"].get("output", ""))
+        if body:
+            sections += ["## 7. Conclusion", "", body, ""]
+
+    if refs:
+        sections += [refs, ""]
+
+    appendix = _appendix_section(results, code_path=code_path)
+    if appendix:
+        sections += [appendix, ""]
+
+    return "\n".join(sections).rstrip() + "\n"

@@ -392,3 +392,51 @@ class ModelComparison:
             'corrected_thickness': k * raw_thickness,
             'correction_percent': (k - 1) * 100
         }
+
+
+# Mathematical Intermediate Representation (MIR) & Verifier
+from src.models.mathematical_ir import (
+    MathematicalIR,
+    VariableDef,
+    ParameterDef,
+    ConstraintDef,
+    ObjectiveDef,
+)
+from src.models.mir_verifier import (
+    MIRVerifier,
+    VerificationResult,
+)
+from src.models.mir_compiler import (
+    MIRCompiler,
+)
+from src.models.evidence_registry import (
+    EvidenceStatus,
+    ClaimType,
+    ExperimentEvidence,
+    LiteratureEvidence,
+    PaperClaim,
+    EvidenceGraph,
+)
+
+__all__ = [
+    "ModelParameters",
+    "DoubleBeamInterferenceModel",
+    "MultiBeamInterferenceModel",
+    "SellmeierDispersion",
+    "ModelComparison",
+    "MathematicalIR",
+    "VariableDef",
+    "ParameterDef",
+    "ConstraintDef",
+    "ObjectiveDef",
+    "MIRVerifier",
+    "VerificationResult",
+    "MIRCompiler",
+    "EvidenceStatus",
+    "ClaimType",
+    "ExperimentEvidence",
+    "LiteratureEvidence",
+    "PaperClaim",
+    "EvidenceGraph",
+]
+

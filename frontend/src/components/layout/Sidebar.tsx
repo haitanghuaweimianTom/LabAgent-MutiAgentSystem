@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
+  Sparkles,
   Plus,
   FileText,
   Settings,
@@ -33,7 +34,7 @@ interface SidebarProps {
 
 const navItems = [
   { href: '/', label: '仪表盘', icon: Layers },
-  { href: '/generate', label: '新建任务', icon: Plus },
+  { href: '/generate', label: '论文全自动研制', icon: Sparkles },
   { href: '/history', label: '历史任务', icon: History },
   { href: '/agents', label: 'Agent 管理', icon: Bot },
   { href: '/workflows', label: '工作流', icon: Workflow },

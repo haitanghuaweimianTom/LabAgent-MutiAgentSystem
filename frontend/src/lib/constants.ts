@@ -42,7 +42,7 @@ export const TEAM_ICONS: Record<string, string> = {
 
 export const TAB_META: Record<string, { title: string; subtitle: string }> = {
   dashboard: { title: '仪表盘', subtitle: '系统状态与快速开始' },
-  generate: { title: '任务执行', subtitle: '实时监控 Agent 协作' },
+  generate: { title: '全自动论文研制工作台', subtitle: '一键全自动运行 · 双轨零盲信验证 · 出版级成果交付' },
   files: { title: '文件管理', subtitle: '数据文件与知识库' },
   pdf: { title: 'PDF 管理', subtitle: '论文解析与下载' },
   history: { title: '历史任务', subtitle: '任务记录与回溯' },

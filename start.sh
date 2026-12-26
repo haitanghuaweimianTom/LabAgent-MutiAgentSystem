@@ -380,9 +380,9 @@ done
 #   返回（信号/自身退出），trap cleanup EXIT 会立即触发把刚 Ready 的 next-server
 #   杀掉 → 前端「✓ Ready 后立刻 Killed」打不开（已实测 npx next start 不复现）。
 #   直接用 npx next start，FRONTEND_PID 即 next 主进程，wait 稳定。
-print_info "启动前端（端口 $FRONTEND_PORT）..."
+print_info "启动前端（端口 $FRONTEND_PORT，监听 0.0.0.0 局域网）..."
 cd frontend
-npx next start --port $FRONTEND_PORT > /tmp/frontend.log 2>&1 &
+npx next start --hostname 0.0.0.0 --port $FRONTEND_PORT > /tmp/frontend.log 2>&1 &
 FRONTEND_PID=$!
 cd "$PROJECT_ROOT"
 
@@ -418,18 +418,23 @@ else
     print_warn "Bug Finder 模型未找到，跳过（仅影响本地错误诊断加速，不影响主流程）"
 fi
 
+# 获取本机局域网 IP
+LAN_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+[ -z "$LAN_IP" ] && LAN_IP="127.0.0.1"
+
 # 完成提示
 echo
 echo -e "${GREEN}╔══════════════════════════════════════════════════════════════════╗${NC}"
-echo -e "${GREEN}║  ✅ 服务启动完成！                                                ║${NC}"
+echo -e "${GREEN}║  ✅ 服务启动完成！支持局域网其他设备无缝调用                      ║${NC}"
 echo -e "${GREEN}╠══════════════════════════════════════════════════════════════════╣${NC}"
-echo -e "${GREEN}║  🌐 前端界面: http://localhost:$FRONTEND_PORT                      ${NC}"
-echo -e "${GREEN}║  🔌 后端 API:  http://localhost:$BACKEND_PORT/api/v1               ${NC}"
-echo -e "${GREEN}║  📚 API 文档:  http://localhost:$BACKEND_PORT/docs                 ${NC}"
+echo -e "${GREEN}║  🌐 本机访问 (Local):  http://localhost:$FRONTEND_PORT            ${NC}"
+echo -e "${GREEN}║  📱 局域网访问 (LAN):  http://$LAN_IP:$FRONTEND_PORT              ${NC}"
+echo -e "${GREEN}║  🔌 后端 API (LAN):    http://$LAN_IP:$BACKEND_PORT/api/v1         ${NC}"
+echo -e "${GREEN}║  📚 API 文档 (Docs):   http://$LAN_IP:$BACKEND_PORT/docs           ${NC}"
 if [ -n "$BUG_FINDER_PID" ]; then
-    echo -e "${GREEN}║  🐞 Bug Finder: http://localhost:$BUG_FINDER_PORT/health          ${NC}"
+    echo -e "${GREEN}║  🐞 Bug Finder:        http://$LAN_IP:$BUG_FINDER_PORT/health      ${NC}"
 fi
-[ "$USE_CONDA" = true ] && echo -e "${GREEN}║  🐍 Conda 环境: $CONDA_ENV_NAME                                     ${NC}"
+[ "$USE_CONDA" = true ] && echo -e "${GREEN}║  🐍 Conda 环境:        $CONDA_ENV_NAME                                     ${NC}"
 echo -e "${GREEN}╚══════════════════════════════════════════════════════════════════╝${NC}"
 echo
 echo -e "${YELLOW}按 Ctrl+C 停止所有服务${NC}"

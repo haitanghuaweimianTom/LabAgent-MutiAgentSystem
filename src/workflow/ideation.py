@@ -59,12 +59,14 @@ class ProblemIdeation:
 - 在每个想法的 cross_domain 字段标注其采用的结构化方法类别
 """
 
+        data_block = f"【数据文件描述】\n{data_descriptions[:1000]}" if data_descriptions else ""
+
         prompt = f"""请对以下数学建模问题生成 {num_ideas} 个不同的研究方向和创意视角。
 
 【赛题内容】
 {problem_text[:3000]}
 
-{f'【数据文件描述】\n{data_descriptions[:1000]}' if data_descriptions else ''}
+{data_block}
 {structural_clause}
 对于每个研究方向，请包含以下内容：
 1. **标题**：简短描述该研究方向

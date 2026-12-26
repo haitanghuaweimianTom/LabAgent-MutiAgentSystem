@@ -164,9 +164,13 @@ class PaperSearchPlugin:
                 "block": block,
             })
 
-    def search_for_problem(self, problem: str) -> str:
-        """Search arxiv for a problem and return the formatted literature block."""
+    def search_with_papers(self, problem: str) -> tuple[str, list[dict]]:
+        """Return (formatted literature block, raw paper records)."""
         terms = _extract_search_terms(problem)
         query = " AND ".join(terms[:4])
         papers = _search_arxiv(query, self._max)
-        return build_literature_block(papers)
+        return build_literature_block(papers), papers
+
+    def search_for_problem(self, problem: str) -> str:
+        """Search arxiv for a problem and return the formatted literature block."""
+        return self.search_with_papers(problem)[0]

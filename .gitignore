@@ -51,11 +51,20 @@ backend/custom_providers.json
 # 自进化系统：跨项目全局教训库 / A/B mock 干跑产物（运行数据，默认不入库）
 .evolution/
 .ab_mock/
+.ablations/
+.analysis/
+.directions/
+.metrics/
+.refine/
+.self_reviews/
+.plan/
 
 # Output
 output/
 outputs/
+experiments/
 workspace/
+work/
 data/
 *.log
 backend/data/memory/lessons.json

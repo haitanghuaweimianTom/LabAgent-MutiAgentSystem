@@ -63,12 +63,22 @@ from .providers.anthropic_provider import AnthropicProvider
 from .providers.gemini_provider import GeminiProvider
 from .providers.ollama_provider import OllamaProvider
 from .providers.claude_cli_provider import ClaudeCLIProvider
+from .gateway import (
+    UnifiedLLMGateway,
+    TokenBudgetManager,
+    BudgetExceededError,
+    AllProvidersFailedError,
+    get_unified_gateway,
+    reset_unified_gateway,
+    LLMResponse as GatewayLLMResponse,
+)
 
 __all__ = [
     "BaseLLMProvider",
     "ProviderConfig",
     "LLMMessage",
     "LLMResponse",
+    "GatewayLLMResponse",
     "ProviderType",
     "LLMProviderFactory",
     "LLMProviderManager",
@@ -78,4 +88,10 @@ __all__ = [
     "GeminiProvider",
     "OllamaProvider",
     "ClaudeCLIProvider",
+    "UnifiedLLMGateway",
+    "TokenBudgetManager",
+    "BudgetExceededError",
+    "AllProvidersFailedError",
+    "get_unified_gateway",
+    "reset_unified_gateway",
 ]

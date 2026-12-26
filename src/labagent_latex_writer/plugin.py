@@ -1,13 +1,8 @@
-"""LatexWriterPlugin - converts paper.md to a compilable .tex file.
+"""LatexWriterPlugin - converts paper.md into a compilable ctexart .tex file.
 
-Subscribes to `session/end`. If the payload contains a `paper_md`, writes
-`{run_id}.tex` next to it, using ctexart (Chinese-friendly) and escaping
-LaTeX-special characters. Emits `paper/latex` with the rendered text.
-
-This is the final "shipping" step: the paper.md is human-readable but
-papers have to be in LaTeX for conferences. The plugin does not run
-pdflatex itself — that's done separately if a TeX distribution is
-available.
+Subscribes to `session/end`. Handles headings, Markdown tables, fenced code
+blocks, inline code/bold, lists, figures and LaTeX escaping (math spans kept
+raw). The final paper is emitted via `paper/latex`.
 """
 
 from __future__ import annotations
@@ -21,27 +16,13 @@ from labagent.plugin import Context
 
 logger = logging.getLogger(__name__)
 
-# Order matters: backslash MUST come first
-_LATEX_ESCAPES = [
-    ("\\", r"\textbackslash{}"),
-    ("&", r"\&"),
-    ("%", r"\%"),
-    ("$", r"\$"),
-    ("#", r"\#"),
-    ("_", r"\_"),
-    ("{", r"\{"),
-    ("}", r"\}"),
-    ("~", r"\textasciitilde{}"),
-    ("^", r"\textasciicircum{}"),
-]
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
+_FENCE_RE = re.compile(r"^```([A-Za-z0-9_+-]*)\s*\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
 
 
 def _escape_latex(text: str) -> str:
-    """Escape LaTeX special chars, but only when not inside $...$ math.
-
-    Within $...$ math regions we keep content raw (the user knows it's
-    math). Outside, we escape \\ & % $ # _ { } ~ ^.
-    """
+    """Escape LaTeX special chars, but only when not inside $...$ math."""
     out = []
     in_math = False
     i = 0
@@ -56,15 +37,12 @@ def _escape_latex(text: str) -> str:
             out.append(c)
             i += 1
             continue
-        # Outside math: escape
         if c == "\\":
             out.append(r"\textbackslash{}")
         elif c == "&":
             out.append(r"\&")
         elif c == "%":
             out.append(r"\%")
-        elif c == "$":
-            out.append(r"\$")
         elif c == "#":
             out.append(r"\#")
         elif c == "_":
@@ -83,15 +61,57 @@ def _escape_latex(text: str) -> str:
     return "".join(out)
 
 
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
+def _inline(text: str) -> str:
+    """Escape inline text while preserving $math$, `code` and **bold**."""
+    # Protect inline code first
+    code_spans: list[str] = []
+
+    def _save_code(m):
+        code_spans.append(r"\texttt{" + _escape_latex(m.group(1)) + "}")
+        return f"\x00CODE{len(code_spans) - 1}\x00"
+
+    text = re.sub(r"`([^`]+)`", _save_code, text)
+    # Escape everything else (math preserved by _escape_latex)
+    text = _escape_latex(text)
+    # Bold markers survive escaping; convert to \textbf{}
+    text = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", text)
+    for idx, span in enumerate(code_spans):
+        text = text.replace(f"\x00CODE{idx}\x00", span)
+    return text
+
+
+def _md_table_to_tex(lines: list[str]) -> str:
+    """Convert a Markdown pipe table into a booktabs-style tabular."""
+    rows = []
+    for ln in lines:
+        ln = ln.strip()
+        if ln.startswith("|"):
+            ln = ln[1:]
+        if ln.endswith("|"):
+            ln = ln[:-1]
+        rows.append([c.strip() for c in ln.split("|")])
+    if len(rows) < 2:
+        return ""
+    header = rows[0]
+    body = rows[2:] if _TABLE_SEP_RE.match(lines[1]) else rows[1:]
+    ncols = max(len(header), *(len(r) for r in body)) if body else len(header)
+    colspec = "l" + "r" * max(0, ncols - 1)
+    out = ["\\begin{table}[htbp]", "\\centering",
+           f"\\begin{{tabular}}{{{colspec}}}", "\\hline"]
+    out.append(" & ".join(_inline(c) for c in header) + r" \\")
+    out.append("\\hline")
+    for r in body:
+        cells = list(r) + [""] * (ncols - len(r))
+        out.append(" & ".join(_inline(c) for c in cells) + r" \\")
+    out += ["\\hline", "\\end{tabular}", "\\end{table}", ""]
+    return "\n".join(out)
 
 
 def _md_to_tex_sections(md: str) -> str:
-    """Convert markdown headings to \\section{...} / \\subsection{...} etc."""
+    """Convert markdown headings to \\section/\\subsection commands."""
     def repl(m):
         level = len(m.group(1))
-        title = m.group(2).strip()
-        title = _escape_latex(title)
+        title = _inline(m.group(2).strip())
         if level == 1:
             return f"\\title{{{title}}}\n\\maketitle\n"
         elif level == 2:
@@ -101,6 +121,136 @@ def _md_to_tex_sections(md: str) -> str:
         else:
             return f"\\subsubsection*{{{title}}}\n"
     return _HEADING_RE.sub(repl, md)
+
+
+def markdown_to_latex(paper_md: str, run_id: str = "run") -> str:
+    """Render Markdown paper into a complete ctexart LaTeX document."""
+    text = paper_md or ""
+    # Extract fenced code blocks into placeholders before line processing
+    blocks: list[str] = []
+
+    def _save_fence(m):
+        blocks.append(m.group(2).rstrip("\n"))
+        return f"\x00FENCE{len(blocks) - 1}\x00"
+
+    text = _FENCE_RE.sub(_save_fence, text)
+
+    lines = text.splitlines()
+    out: list[str] = []
+    i = 0
+    in_list: Optional[str] = None
+    while i < len(lines):
+        ln = lines[i]
+        fence_m = re.fullmatch(r"\x00FENCE(\d+)\x00", ln.strip())
+        if fence_m:
+            if in_list:
+                out.append(f"\\end{{{in_list}}}")
+                in_list = None
+            out += ["\\begin{verbatim}", blocks[int(fence_m.group(1))], "\\end{verbatim}", ""]
+            i += 1
+            continue
+        # Table block
+        if ln.strip().startswith("|") and i + 1 < len(lines) and (
+            lines[i + 1].strip().startswith("|") and _TABLE_SEP_RE.match(lines[i + 1])
+        ):
+            if in_list:
+                out.append(f"\\end{{{in_list}}}")
+                in_list = None
+            j = i
+            tlines = []
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                tlines.append(lines[j])
+                j += 1
+            out.append(_md_table_to_tex(tlines))
+            i = j
+            continue
+        # Horizontal rule
+        if re.fullmatch(r"\s*---+\s*", ln):
+            if in_list:
+                out.append(f"\\end{{{in_list}}}")
+                in_list = None
+            i += 1
+            continue
+        # Heading
+        h = _HEADING_RE.match(ln)
+        if h:
+            if in_list:
+                out.append(f"\\end{{{in_list}}}")
+                in_list = None
+            level = len(h.group(1))
+            title = _inline(h.group(2).strip())
+            if level == 1:
+                out.append("\\maketitle")
+            elif level == 2:
+                out.append(f"\\section*{{{title}}}")
+                out.append(f"\\addcontentsline{{toc}}{{section}}{{{title}}}")
+            elif level == 3:
+                out.append(f"\\subsection*{{{title}}}")
+            else:
+                out.append(f"\\subsubsection*{{{title}}}")
+            out.append("")
+            i += 1
+            continue
+        # Lists
+        bullet = re.match(r"^\s*[-*+]\s+(.*)$", ln)
+        numbered = re.match(r"^\s*\d+\.\s+(.*)$", ln)
+        if bullet or numbered:
+            env = "itemize" if bullet else "enumerate"
+            item = bullet.group(1) if bullet else numbered.group(1)
+            if in_list != env:
+                if in_list:
+                    out.append(f"\\end{{{in_list}}}")
+                out.append(f"\\begin{{{env}}}")
+                in_list = env
+            out.append(f"\\item {_inline(item)}")
+            i += 1
+            continue
+        # Figure: ![caption](path)
+        fig = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$", ln.strip())
+        if fig:
+            if in_list:
+                out.append(f"\\end{{{in_list}}}")
+                in_list = None
+            caption, path = _inline(fig.group(1)), fig.group(2)
+            out += ["\\begin{figure}[htbp]", "\\centering",
+                    f"\\includegraphics[width=0.8\\linewidth]{{{_escape_latex(path)}}}",
+                    f"\\caption{{{caption}}}", "\\end{figure}", ""]
+            i += 1
+            continue
+        if in_list and not ln.strip():
+            out.append(f"\\end{{{in_list}}}")
+            in_list = None
+            i += 1
+            continue
+        if not ln.strip():
+            i += 1
+            continue
+        out.append(_inline(ln.strip()))
+        i += 1
+    if in_list:
+        out.append(f"\\end{{{in_list}}}")
+
+    title = "LabAgent Generated Paper"
+    tm = re.search(r"^#\s+(.+)$", paper_md or "", re.MULTILINE)
+    if tm:
+        title = tm.group(1).strip()
+    preamble = "\n".join([
+        r"\documentclass[11pt,a4paper]{ctexart}",
+        r"\usepackage{amsmath,amssymb}",
+        r"\usepackage{graphicx}",
+        r"\usepackage{hyperref}",
+        r"\usepackage[margin=1in]{geometry}",
+        r"\usepackage{booktabs}",
+        f"\\title{{{_inline(title)}}}",
+        r"\author{LabAgent}",
+        r"\date{\today}",
+        "",
+        r"\begin{document}",
+        f"% Run: {run_id}",
+        r"\tableofcontents",
+        "",
+    ])
+    return preamble + "\n".join(out) + "\n\\end{document}\n"
 
 
 class LatexWriterPlugin:
@@ -122,7 +272,6 @@ class LatexWriterPlugin:
             return
         run_id = payload.get("run_id", "run")
         tex = self._render(paper, run_id=run_id)
-        # Where to write?
         out_dir = self._out_dir
         if out_dir is None:
             paper_path = payload.get("paper_path")
@@ -138,30 +287,4 @@ class LatexWriterPlugin:
             self._ctx.emit("paper/latex", {"run_id": run_id, "tex": tex, "path": str(tex_path)})
 
     def _render(self, paper_md: str, run_id: str = "run") -> str:
-        body = _md_to_tex_sections(paper_md)
-        # Drop the converted headings from body, keep paragraphs only
-        # The conversion already replaced headings with \section*{} etc,
-        # so what remains is the original non-heading text. Escape it.
-        # We re-apply escape only on non-heading text.
-        # But our regex only matches headings, so rest is unchanged. Escape the rest.
-        # To keep it simple: re-process the original md, keeping headings
-        # escaped and the rest too.
-        plain_text = re.sub(r"^#{1,6}\s+.*$", "", paper_md, flags=re.MULTILINE)
-        plain_tex = _escape_latex(plain_text)
-        # Merge: take converted headings + plain_tex; trust that the
-        # substitution above only modified the heading lines.
-        body = _md_to_tex_sections(paper_md) + "\n" + plain_tex
-        return (
-            r"\documentclass[11pt,a4paper]{ctexart}" + "\n"
-            r"\usepackage{amsmath,amssymb}" + "\n"
-            r"\usepackage{graphicx}" + "\n"
-            r"\usepackage{hyperref}" + "\n"
-            r"\usepackage[margin=1in]{geometry}" + "\n"
-            r"\title{LabAgent Generated Paper}" + "\n"
-            r"\author{LabAgent}" + "\n"
-            r"\date{\today}" + "\n\n"
-            r"\begin{document}" + "\n"
-            f"% Run: {run_id}\n"
-            + body
-            + "\n\\end{document}\n"
-        )
+        return markdown_to_latex(paper_md, run_id=run_id)

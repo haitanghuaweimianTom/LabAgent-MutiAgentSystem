@@ -34,5 +34,10 @@
     "**/.next": true,
     "**/__pycache__": true,
     "**/data": true
+  },
+  
+  // 修复 opencode TUI 启动失败（TERM=dumb 导致 AbortError）
+  "terminal.integrated.env.linux": {
+    "TERM": "xterm-256color"
   }
 }

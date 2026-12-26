@@ -26,6 +26,17 @@ from .critique_engine import CritiqueEngine
 from .code_executor import CodeExecutor
 from .paper_generator import PaperGenerator
 from .ideation import ProblemIdeation
+from .mcm_workflow import MCMWorkflow, MCMWorkflowResult
+from .research_workflow import ResearchWorkflow, ResearchWorkflowResult
+from .router import UnifiedWorkflowRouter, WorkflowType, UnifiedRunResult
+from .peer_debriefer import (
+    PeerDebrieferCoordinator,
+    DebriefingReport,
+    ReflectionMemo,
+    DebriefingCritique,
+    DebriefingAction,
+    PerspectiveType,
+)
 
 __all__ = [
     "Coordinator",
@@ -40,4 +51,17 @@ __all__ = [
     "CodeExecutor",
     "PaperGenerator",
     "ProblemIdeation",
+    "MCMWorkflow",
+    "MCMWorkflowResult",
+    "ResearchWorkflow",
+    "ResearchWorkflowResult",
+    "UnifiedWorkflowRouter",
+    "WorkflowType",
+    "UnifiedRunResult",
+    "PeerDebrieferCoordinator",
+    "DebriefingReport",
+    "ReflectionMemo",
+    "DebriefingCritique",
+    "DebriefingAction",
+    "PerspectiveType",
 ]

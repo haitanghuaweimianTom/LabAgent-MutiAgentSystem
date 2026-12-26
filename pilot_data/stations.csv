@@ -1,0 +1,7 @@
+station_id,station_name,lat,lon,available_bikes,available_docks,total_docks,timestamp,is_renting,is_returning
+S101,Downtown Central,37.7749,-122.4194,2,18,20,2023-10-01 08:00:00,True,True
+S102,Financial District,37.79,-122.4,1,24,25,2023-10-01 08:00:00,True,True
+S103,Tech Hub North,37.805,-122.415,18,2,20,2023-10-01 08:00:00,True,True
+S104,University Campus,37.76,-122.445,22,3,25,2023-10-01 08:00:00,True,True
+S105,Mission District,37.7599,-122.4148,5,10,15,2023-10-01 08:00:00,True,True
+S106,Waterfront Pier,37.808,-122.41,12,8,20,2023-10-01 08:00:00,True,True

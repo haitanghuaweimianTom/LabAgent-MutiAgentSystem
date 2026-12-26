@@ -28,11 +28,12 @@ import sys
 import time
 import urllib.request
 import ssl
+import subprocess
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_ROOT / "src"))
 sys.path.insert(0, str(_ROOT / "scripts"))
+sys.path.insert(0, str(_ROOT / "src"))
 
 
 # ----- LLM providers -----
@@ -45,28 +46,28 @@ _PROVIDERS = {
         "base": "https://113.45.216.217/v1",   # public gateway (packy4)
         "model": "MiniMax-M3",
         "key_env": "MINIMAX_API_KEY",
-        "key_default": "sk-YnTdrnjbIGxocV26we1D3txGUKj8bfv2BbZyZfzSm7ba04Ew",
+        "key_default": None,
         "protocol": "openai-chat",   # chat completions
     },
     "minimax-local": {
         "base": "http://localhost:4000/v1",
         "model": "MiniMax-M3",
         "key_env": "MINIMAX_API_KEY",
-        "key_default": "sk-litellm-ai-gw",
+        "key_default": None,
         "protocol": "openai-chat",
     },
     "spark": {
         "base": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
         "model": "spark-x2.5-4b",
         "key_env": "SPARK_API_KEY",
-        "key_default": "ak-471bd235dc4d5dc138ae0e57eef41340",
+        "key_default": None,
         "protocol": "openai-chat",
     },
     "deepseek": {
         "base": "http://localhost:4000/v1",
         "model": "deepseek-v4-flash-260425",
         "key_env": None,
-        "key_default": "sk-litellm-ai-gw",
+        "key_default": None,
         "protocol": "openai-chat",
     },
     "mock": {
@@ -103,7 +104,21 @@ def _make_auto_chain():
     """Return a wrapped llm_call that tries each provider in order."""
     import logging
     _log = logging.getLogger("labagent")
-    backends = [_build_http_call(_PROVIDERS[n]) for n in _AUTO_CHAIN]
+    available = []
+    for n in _AUTO_CHAIN:
+        cfg = _PROVIDERS[n]
+        if cfg.get("key_env") and not os.environ.get(cfg["key_env"]):
+            continue
+        try:
+            available.append((n, _build_http_call(cfg)))
+        except RuntimeError:
+            continue
+    if not available:
+        _log.warning("No LLM credentials configured; falling back to deterministic mock provider")
+        _AUTO_CHAIN[:] = ["mock"]
+        return _make_mock()
+    backends = [b for _, b in available]
+    _AUTO_CHAIN[:] = [n for n, _ in available]
     last_err = [None]
 
     def _chain(system: str, user: str, max_tokens: int = 16000):
@@ -141,18 +156,22 @@ def _make_mock():
         s_low = system.lower()
         if "Python 工程师" in system or "可执行 Python" in system:
             stub = "```python\nimport math\n# mock optimization\nstations = 5\ntotal_cost = sum(s * 1.5 for s in range(stations))\nprint(f'stations: {stations}')\nprint(f'total_cost: {total_cost}')\n```"
-        elif "研究方向" in system or "3 个不同" in system:
+        elif "3 个不同" in system:
             stub = '[{"id":"D1","title":"Approach A: STGCN+RL","approach":"hybrid","novelty":4,"feasibility":5,"impact":4},{"id":"D2","title":"Approach B: pure MILP","approach":"MIP","novelty":2,"feasibility":5,"impact":2}]'
+        elif "严谨的科研助手" in system:
+            stub = "(1) 论文分析: 现有方法多依赖静态调度规则, 难以应对潮汐需求波动。\n(2) 研究缺口: 缺少兼顾成本与等待时间的自适应协同优化。\n(3) 新颖方向: 图神经网络需求预测驱动的多目标强化学习调度。\n(4) 预期贡献: 在同等运力下降低调度成本并改善服务公平性。"
         elif "ablation" in s_low or "component" in s_low:
             stub = '[{"name":"no_rl","modification":"Replace RL with random policy","expected_impact":"test RL contribution"}]'
         elif "数学建模专家" in system or "mathematical" in s_low:
             stub = '{"sub_problems": [{"id": "sp1", "description": "VRP", "model_type": "MIP"}]}'
         elif "摘要" in system or "writing" in s_low:
-            stub = "【研究问题】共享单车调度\n【方法】本文提出 XXX\n【主要结果】降低 12% 成本\n【意义】提升城市运营效率。\n\nKeywords: VRP, RL, scheduling"
+            stub = "【研究问题】共享单车调度\n【方法】本文提出 XXX\n【主要结果】实验结果见数据章节\n【意义】提升城市运营效率。\n\nKeywords: VRP, RL, scheduling"
+        elif "潜在" in system or "薄弱点" in system:
+            stub = "1. 数据规模偏小, 统计显著性不足。\n2. 基线方法过于简单, 缺少强对比。\n3. 计算开销未充分评估。"
         elif "评审" in system or "review" in s_low:
             stub = '{"scores": {"novelty": 4, "soundness": 4, "clarity": 4, "significance": 3}, "recommendation": "weak accept", "summary": "solid"}'
         elif "整理" in system or "compile" in s_low:
-            stub = "提出 MILP-RL 联合优化框架,降低调度成本 12%。"
+            stub = "提出 MILP-RL 联合优化框架,以实证结果验证其有效性。"
         else:
             stub = f"研究背景调研:针对所提问题的现有方法包括 A、B、C。\n(基于 prompt: {user[:60]})"
         return {
@@ -169,11 +188,12 @@ def _build_http_call(cfg: dict):
     key = os.environ.get(cfg["key_env"]) if cfg.get("key_env") else None
     key = key or cfg.get("key_default", "")
     if not base or not model or not key:
-        raise RuntimeError(f"provider config missing base/model/key: {cfg}")
+        raise RuntimeError(f"provider {cfg.get('name', 'unknown')} missing base/model/key; set {cfg.get('key_env') or 'API key env var'}")
 
     _ssl = ssl.create_default_context()
-    _ssl.check_hostname = False
-    _ssl.verify_mode = ssl.CERT_NONE
+    if os.environ.get("LABAGENT_INSECURE_TLS") == "1":
+        _ssl.check_hostname = False
+        _ssl.verify_mode = ssl.CERT_NONE
 
     def _call(system: str, user: str, max_tokens: int = 16000):
         body = json.dumps({
@@ -358,386 +378,460 @@ def _load_profile_yaml(name: str, profiles_dir: Path) -> Path:
     return candidate
 
 
-async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
-    from labagent.plugin import (
-        Context,
-        EventKind,
-        PluginManager,
-        SessionLog,
-    )
+def _load_dotenv() -> None:
+    """Load local .env defaults without overriding real environment variables."""
+    for candidate in (_ROOT / ".env", Path.cwd() / ".env"):
+        if not candidate.exists():
+            continue
+        for line in candidate.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if k and not v.startswith("your-") and k not in os.environ:
+                os.environ[k] = v
+    base, key, model = (os.environ.get("LABAGENT_LLM_BASE"),
+                        os.environ.get("LABAGENT_LLM_KEY"),
+                        os.environ.get("LABAGENT_LLM_MODEL"))
+    if base and key and model:
+        _PROVIDERS["custom"] = {
+            "base": base.rstrip("/"), "model": model, "key_env": None,
+            "key_default": key, "protocol": "openai-chat",
+        }
+        if "custom" not in _AUTO_CHAIN:
+            _AUTO_CHAIN.insert(0, "custom")
+
+
+_load_dotenv()
+
+
+def _has_metric_lines(stdout: str) -> bool:
+    from labagent_code_self_heal.plugin import _has_metrics
+    return _has_metrics(stdout or "")
+
+
+def _extract_code_block(text: str) -> str:
+    from labagent_experiment_runner.plugin import _extract_code
+    return _extract_code(text or "") or ""
+
+
+def compile_latex_pdf(tex_path: Path, passes: int = 2, timeout_s: int = 120) -> dict:
+    """Compile a .tex file with xelatex if available; return status details."""
+    import shutil
+    xelatex = shutil.which("xelatex")
+    if not xelatex:
+        return {"compiled": False, "reason": "xelatex not installed"}
+    if not tex_path.exists():
+        return {"compiled": False, "reason": "tex missing"}
+    log_path = tex_path.with_suffix(".compile.log")
+    last = ""
+    for _ in range(passes):
+        try:
+            proc = subprocess.run(
+                [xelatex, "-interaction=nonstopmode", "-halt-on-error",
+                 "-output-directory", str(tex_path.parent), tex_path.name],
+                cwd=str(tex_path.parent), capture_output=True, text=True,
+                timeout=timeout_s, env=_sanitize_child_env(),
+            )
+            last = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            if proc.returncode != 0:
+                break
+        except Exception as e:
+            last = str(e)
+            break
+    log_path.write_text(last, encoding="utf-8")
+    pdf_path = tex_path.with_suffix(".pdf")
+    ok = pdf_path.exists() and pdf_path.stat().st_size > 1000
+    return {"compiled": ok, "pdf_path": str(pdf_path) if ok else "",
+            "log_path": str(log_path), "tail": last[-800:]}
+
+
+def _sanitize_child_env() -> dict:
+    clean = {k: v for k, v in os.environ.items()
+             if not any(s in k.upper() for s in ("KEY", "SECRET", "TOKEN", "PASSWORD", "AUTH"))}
+    clean["PYTHONUNBUFFERED"] = "1"
+    return clean
+
+
+async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
+                        resume_from: str | None = None, run_id: str | None = None,
+                        budget: dict | None = None) -> int:
+    """End-to-end paper pipeline: evidence -> analysis -> paper -> review -> LaTeX."""
+    from labagent.plugin import Context, EventKind, PluginManager, SessionLog
     from labagent.plugin.session_log import derive_session_id
+    from labagent_runtime import BudgetConfig, RuntimeSession, BudgetExceeded
+    from labagent_pipeline import assemble_paper
+    import yaml
 
     logger = logging.getLogger("labagent")
     llm_call = _make_llm_call(provider)
-    logger.info("LLM provider: %s", provider)
-    # Try a real LLM call first to verify the provider works; fall back if not.
-    try:
-        _ = llm_call("ping", "1+1? 答 1 数字", max_tokens=20)
-        logger.info("LLM provider %s responded OK", provider)
-    except Exception as e:
-        logger.warning("LLM provider %s ping failed: %s", provider, e)
+    is_mock = (provider == "mock") or (_AUTO_CHAIN == ["mock"])
+    logger.info("LLM provider: %s%s", provider, " (offline mock)" if is_mock else "")
+    if is_mock:
+        print("  [notice] No live LLM backend configured; running deterministic mock mode.")
 
-    session_id = derive_session_id(profile_path.stem, problem)
+    profile_data = yaml.safe_load(profile_path.read_text(encoding="utf-8")) or {}
+    steps = list(profile_data.get("steps") or [
+        "research", "debate", "modeling", "code", "writing", "review", "compile"
+    ])
+    session_id = resume_from or run_id or derive_session_id(profile_path.stem, problem)
     out_root = _ROOT / "outputs" / session_id
     out_root.mkdir(parents=True, exist_ok=True)
+    if resume_from and (out_root / "runtime" / "checkpoint.json").exists():
+        runtime = RuntimeSession(out_root)
+        if runtime.manifest.profile != profile_path.stem:
+            raise ValueError(f"resume profile mismatch: {runtime.manifest.profile} vs {profile_path.stem}")
+        runtime.manifest.status = "running"
+        runtime.save_manifest()
+        runtime.trace("session/resumed", {"run_id": session_id})
+    else:
+        runtime = RuntimeSession.create(
+            out_root, run_id=session_id, problem=problem, profile=profile_path,
+            provider=provider, steps=steps, budget=BudgetConfig.from_dict(budget),
+        )
+        runtime.manifest.status = "running"
+        runtime.save_manifest()
     log = SessionLog(session_id=session_id, root=out_root)
     ctx = Context()
     ctx.register("session_log", log)
     ctx.register("llm_call", llm_call)
-
     mgr = PluginManager(ctx, plugin_dirs=[])
 
-    # Built-in plugins shipped with the host.
-    try:
-        from labagent_metrics_plugin import MetricsPlugin
-        mgr.activate(MetricsPlugin(out_dir=out_root / "metrics"))
-    except ImportError:
-        pass
-    try:
-        from labagent_trace_plugin import TracePlugin
-        mgr.activate(TracePlugin(out_dir=out_root / "traces"))
-    except ImportError:
-        pass
-    try:
-        from labagent_cost_guard_plugin import CostGuardPlugin
-        mgr.activate(CostGuardPlugin(max_tokens=2_000_000))  # safety cap
-    except ImportError:
-        pass
-    try:
-        from labagent_llm_cache_plugin import LLMCachePlugin
-        mgr.activate(LLMCachePlugin(cache_dir=out_root / "llm_cache"))
-    except ImportError:
-        pass
-    try:
-        from labagent_pipeline_plugin.plugin import PipelinePlugin
-        pipeline = PipelinePlugin(profile_path=profile_path)
-    except ImportError as e:
-        logger.error("PipelinePlugin not available: %s", e)
-        return 3
+    # ---- Core observability plugins ----
+    for imp, kwargs in [
+        ("labagent_metrics_plugin.MetricsPlugin", {"out_dir": out_root / "metrics"}),
+        ("labagent_trace_plugin.TracePlugin", {"out_dir": out_root / "traces"}),
+        ("labagent_cost_guard_plugin.CostGuardPlugin", {"max_tokens": 2_000_000}),
+        ("labagent_llm_cache_plugin.LLMCachePlugin", {"cache_dir": out_root / "llm_cache"}),
+    ]:
+        try:
+            mod_name, cls_name = imp.rsplit(".", 1)
+            mgr.activate(getattr(__import__(mod_name, fromlist=[cls_name]), cls_name)(**kwargs))
+        except ImportError:
+            pass
 
-    # ---- SOTA plugins (post-hoc review, ablations, parallel research, LaTeX, experiment runner)
+    # ---- Evidence & analysis chain ----
+    from labagent_data_analyzer import DataAnalyzerPlugin
+    from labagent_ablation_runner import AblationRunnerPlugin
+    from labagent_ablation_executor import AblationExecutorPlugin
+    from labagent_code_self_heal import CodeSelfHealPlugin
+    from labagent_code_retry import CodeRetryPlugin
+    from labagent_experiment_runner import ExperimentRunnerPlugin
+    from labagent_multi_seed import MultiSeedPlugin
+
+    data_analyzer = DataAnalyzerPlugin(out_dir=out_root / "analysis")
+    mgr.activate(data_analyzer)
+    ablation_runner = AblationRunnerPlugin(
+        llm_call=llm_call, out_dir=out_root / "ablations",
+        max_proposals=2, baseline_only=True,
+    )
+    mgr.activate(ablation_runner)
+    mgr.activate(AblationExecutorPlugin(
+        llm_call=llm_call, timeout_s=60, out_dir=out_root / "ablations",
+    ))
+    mgr.activate(CodeSelfHealPlugin())
+    mgr.activate(CodeRetryPlugin(max_retries=2))
+    mgr.activate(ExperimentRunnerPlugin(timeout_s=60))
+    multi_seed = MultiSeedPlugin(n_seeds=3, timeout_s=60)
+    mgr.activate(multi_seed)
+
+    # ---- Optional research / review / output plugins ----
     try:
         from labagent_parallel_research import ParallelResearchPlugin
         mgr.activate(ParallelResearchPlugin(out_dir=out_root / "directions", n_directions=3))
     except ImportError:
         pass
     try:
-        from labagent_experiment_runner import ExperimentRunnerPlugin
-        mgr.activate(ExperimentRunnerPlugin(timeout_s=60))
+        from labagent_evidence_guard import EvidenceGuardPlugin
+        evidence_guard = EvidenceGuardPlugin(out_dir=out_root / "evidence_audit", tolerance=0.05)
+        mgr.activate(evidence_guard)
     except ImportError:
-        pass
-    try:
-        from labagent_ablation_runner import AblationRunnerPlugin
-        mgr.activate(AblationRunnerPlugin(out_dir=out_root / "ablations", max_proposals=2))
-    except ImportError:
-        pass
-    try:
-        from labagent_self_reviewer import SelfReviewerPlugin
-        mgr.activate(SelfReviewerPlugin(out_dir=out_root / "reviews"))
-    except ImportError:
-        pass
+        evidence_guard = None
     try:
         from labagent_latex_writer import LatexWriterPlugin
         mgr.activate(LatexWriterPlugin(out_dir=out_root / "latex"))
     except ImportError:
         pass
-    # Data analyzer: collect experiment outputs and build a results table
-    try:
-        from labagent_data_analyzer import DataAnalyzerPlugin
-        data_analyzer = DataAnalyzerPlugin(out_dir=out_root / "analysis")
-        mgr.activate(data_analyzer)
-    except ImportError:
-        data_analyzer = None
-    # Code self-heal: warn when experiment rc=0 but no metric data
-    try:
-        from labagent_code_self_heal import CodeSelfHealPlugin
-        mgr.activate(CodeSelfHealPlugin())
-    except ImportError:
-        pass
-    # Code retry: emit code/retry events; CLI loop will re-invoke the LLM
-    try:
-        from labagent_code_retry import CodeRetryPlugin
-        mgr.activate(CodeRetryPlugin(max_retries=1))
-    except ImportError:
-        pass
-    # Evolution: persist self-review lessons to ~/.labagent/evolution.jsonl
     try:
         from labagent_evolution import EvolutionPlugin
         evolution_plugin = EvolutionPlugin(max_entries=20)
         mgr.activate(evolution_plugin)
     except ImportError:
         evolution_plugin = None
-    # Multi-seed: re-run code with N different seeds for statistical rigor
-    try:
-        from labagent_multi_seed import MultiSeedPlugin
-        mgr.activate(MultiSeedPlugin(n_seeds=3, timeout_s=60))
-    except ImportError:
-        pass
-    # Data grounding: inject real dataset info into code step prompts
     try:
         from labagent_data_grounding import DataGroundingPlugin
         grounding_plugin = DataGroundingPlugin(data_dir=_ROOT / "pilot_data")
         mgr.activate(grounding_plugin)
     except ImportError:
         grounding_plugin = None
-    # Self-refine: if review scores < threshold, trigger re-generation
-    try:
-        from labagent_self_refine import SelfRefinePlugin
-        refine_plugin = SelfRefinePlugin(llm_call=llm_call, threshold=3,
-                                         max_iterations=2, out_dir=out_root / "refine")
-        mgr.activate(refine_plugin)
-    except ImportError:
-        refine_plugin = None
-    # Ablation executor: generate and run ablated code variants
-    try:
-        from labagent_ablation_executor import AblationExecutorPlugin
-        mgr.activate(AblationExecutorPlugin(llm_call=llm_call, timeout_s=60,
-                                            out_dir=out_root / "ablations"))
-    except ImportError:
-        pass
-    # Paper search: find real papers from arxiv for the research step
     try:
         from labagent_paper_search import PaperSearchPlugin
         paper_search = PaperSearchPlugin(max_papers=8)
-        mgr.activate(paper_search)
     except ImportError:
         paper_search = None
 
-    # ---- SELF-EVOLUTION: inject past lessons into the step prompts ----
     evolution_context = ""
     if evolution_plugin is not None:
-        past_lessons = evolution_plugin.load_recent_lessons(n=5)
-        if past_lessons:
-            evolution_context = EvolutionPlugin._format_lessons_for_prompt(past_lessons)
-            logger.info("loaded %d past sessions of evolution context (%d chars)",
-                        len(past_lessons), len(evolution_context))
+        lessons = evolution_plugin.load_recent_lessons(n=5)
+        if lessons:
+            evolution_context = EvolutionPlugin._format_lessons_for_prompt(lessons)
 
-    # Replace the default stub runners with real-LLM runners.
-    from labagent.plugin.context import Context as _Ctx
-    pipeline._step_runners = {}  # clear defaults
-    # We'll run the pipeline steps ourselves (so we can stream outputs as
-    # prior context for later steps).
-    profile_data = __import__("yaml").safe_load(profile_path.read_text(encoding="utf-8")) or {}
-    steps = list(profile_data.get("steps") or ["research", "debate", "modeling", "code", "writing", "review", "compile"])
-
-    log.append(EventKind.SESSION_START, {
-        "run_id": session_id,
-        "problem": problem[:200],
-        "profile": profile_path.stem,
-        "steps": steps,
-        "provider": provider,
-    })
-    ctx.emit("session/start", {"run_id": session_id, "problem": problem[:200]})
-
-    # Capture plugin-emitted events (for evidence persistence)
+    # Event capture (registered AFTER plugins so all plugin emissions are seen)
     exp_events: list[dict] = []
     ctx.on("experiment/result", lambda ev: exp_events.append(ev))
-    ab_events: list[dict] = []
-    ctx.on("ablation/proposals", lambda ev: ab_events.append(ev))
     dir_events: list[dict] = []
     ctx.on("research/directions", lambda ev: dir_events.append(ev))
     incomplete_events: list[dict] = []
     ctx.on("experiment/incomplete", lambda ev: incomplete_events.append(ev))
     retry_events: list[dict] = []
     ctx.on("code/retry", lambda ev: retry_events.append(ev))
+    evidence_summaries: list[dict] = []
+    ctx.on("evidence/summary", lambda ev: evidence_summaries.append(ev))
 
-    prior_outputs: dict[str, str] = {}
-    results: dict[str, dict] = {}
-    total_tokens = 0
-    # Pre-load dataset block for code step grounding
+    log.append(EventKind.SESSION_START, {
+        "run_id": session_id, "problem": problem[:200], "profile": profile_path.stem,
+        "steps": steps, "provider": provider,
+    })
+    ctx.emit("session/start", {"run_id": session_id, "problem": problem[:200]})
+
+    results, prior_outputs, total_tokens = runtime.resume_context() if resume_from else ({}, {}, 0)
     grounding_block = ""
     if grounding_plugin is not None:
         try:
             grounding_block = grounding_plugin.get_dataset_block()
         except Exception:
-            grounding_block = ""
-    # Search arxiv for papers (for the research step)
+            pass
     literature_block = ""
+    literature: list[dict] = []
     if paper_search is not None:
         try:
-            literature_block = paper_search.search_for_problem(problem)
-        except Exception:
-            literature_block = ""
+            literature_block, literature = paper_search.search_with_papers(problem)
+            logger.info("arxiv: retrieved %d real papers", len(literature))
+        except Exception as e:
+            logger.warning("arxiv search failed: %s", e)
+
+    code_retries = 0
     for step in steps:
+        if step in results and runtime.steps.get(step) and runtime.steps[step].status == "succeeded":
+            continue
+        started_at = runtime.mark_step_running(step)
+        try:
+            runtime.check_budget(step=step)
+        except BudgetExceeded as exc:
+            runtime.mark_step_done(step, result={"error": str(exc)}, started_at=started_at,
+                                   status="budget_exceeded", error=str(exc))
+            runtime.finalize(status="budget_exceeded")
+            logger.error("budget exceeded at step %s: %s", step, exc)
+            return 4
         ctx.emit("step/start", {"step": step, "run_id": session_id, "problem": problem})
         log.append(EventKind.STEP_START, {"step": step})
         runner = _make_step_runner(llm_call, step, problem, prior_outputs,
                                    evolution_context, grounding_block,
                                    literature_block if step == "research" else "")
         result = await runner({"step": step}, ctx)
-        # First emit of step/end (so experiment_runner runs the code,
-        # then self_heal + retry listeners see the result and queue
-        # retry events)
-        ctx.emit("step/end", {
-            "step": step,
-            "run_id": session_id,
-            "result": result,
-            "tokens": result.get("tokens", 0),
-        })
+        n_before = len(exp_events)
+        step_end_payload = {
+            "step": step, "run_id": session_id,
+            "work_dir": str(out_root / "evidence"),
+            "result": result, "tokens": result.get("tokens", 0),
+        }
+        ctx.emit("step/end", step_end_payload)
 
-        # ---- Self-retry: if the code step was truncated (no metric data)
-        # or failed with a syntax/runtime error, re-invoke the LLM with
-        # an error-aware prompt to fix the issue.
-        retry_count = 0
-        while step == "code" and (
-            result.get("truncation_warning") or
-            # any of the last experiment events for this run was code_error
-            any(e.get("reason") in ("code_error", "empty_stdout", "no_metric_lines")
-                for e in incomplete_events if e.get("run_id") == session_id)
-        ) and retry_count < 2:
-            if not retry_events:
-                break
-            last_retry = retry_events[-1]
-            if last_retry.get("run_id") != session_id:
-                break
-            # Build an error-aware retry prompt
-            last_incomplete = next(
-                (e for e in reversed(incomplete_events) if e.get("run_id") == session_id),
-                None,
-            )
-            if last_incomplete and last_incomplete.get("reason") == "code_error":
-                stderr_tail = last_incomplete.get("stderr_tail", "")[-800:]
-                tb_line = last_incomplete.get("traceback_line", "")
-                continue_prompt = (
-                    f"你之前生成的 Python 代码运行时报错:\n\n"
-                    f"```\n{stderr_tail}\n```\n\n"
-                    f"**请修正**: 修好这个错误, 输出**完整可运行**的代码 "
-                    f"(用 ```python``` 包起来, 必须包含 `if __name__ == \"__main__\":` 块, "
-                    f"用 print 输出 `metric_name: value` 格式的关键指标)。"
+        # ---- Code self-heal loop: driven by actual experiment results ----
+        if step == "code":
+            for attempt in range(2):
+                main_exp = next((e for e in exp_events[n_before:] if e.get("is_baseline")), None)
+                if (main_exp and main_exp.get("returncode") == 0
+                        and _has_metric_lines(main_exp.get("stdout", ""))):
+                    break
+                code_retries += 1
+                stderr_tail = (main_exp or {}).get("stderr", "")[-800:]
+                reason = "code_error" if main_exp and main_exp.get("returncode") != 0 else "no_metric_lines"
+                fix_user = (
+                    f"上一版 Python 代码执行失败或无有效指标 (reason={reason})。\n\n"
+                    f"stderr / 诊断:\n```\n{stderr_tail or '未输出 metric_name: value 指标'}\n```\n\n"
+                    "请输出**完整、可直接运行的修正版代码**，用 ```python``` 包裹，"
+                    "必须包含 `if __name__ == \"__main__\":` 块，并 print 至少 2 个 "
+                    "`metric_name: value` 格式的真实指标。只输出代码，不要解释。"
                 )
-            else:
-                continue_prompt = (
-                    "你之前生成的 Python 代码被截断(没有 main() / 也没有 print 关键指标)。\n"
-                    "**请直接续写**: 从你之前写到的最后一行开始, 补完代码, 写一个 "
-                    "`if __name__ == \"__main__\":` 块, 跑模拟, 并用 print 输出关键指标(格式 "
-                    "`metric_name: value`), 例如: `total_cost: 123.45` `avg_wait: 5.6`。\n"
-                    "只输出完整的、可运行的代码(用 ```python``` 包起来), 不要解释。"
-                )
-            print(f"\n  ↻ code step retry attempt {last_retry['attempt']}/{last_retry['max_retries']} (reason={last_incomplete.get('reason', '?') if last_incomplete else '?'})...")
-            resp = llm_call(
-                "你是 Python 工程师。修正或续写下面有问题的代码,确保可运行并 print 关键指标。",
-                continue_prompt,
-                max_tokens=8000,
-            )
-            continuation = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
-            # Use ONLY the new continuation, not concat with old — old may
-            # be truncated/wrong and confuses the parser. But preserve the
-            # raw_output for trace; combine only if the new response is
-            # shorter than expected (heuristic: if the new code has
-            # fewer than 30 lines, prepend the prior).
-            from step_postprocess import process_step as _ps
-            new_processed = _ps("code", continuation)
-            new_content_only = new_processed.get("code", continuation)
-            # If the new code is suspiciously short (< 5 lines), concat
-            # with the prior code (sans closing ```) so the model gets a
-            # chance to "continue from where it left off". Otherwise use
-            # the new code as-is.
-            if new_content_only.count("\n") < 5:
-                prev = result.get("raw_output", "")
-                if prev.rstrip().endswith("```"):
-                    prev = prev.rstrip()[:-3].rstrip()
-                combined = prev + "\n" + continuation
-                processed = _ps("code", combined)
-                content = processed.get("code", combined)
-            else:
-                content = new_content_only
-                processed = new_processed
-                combined = continuation
-            has_main = ("def main" in content) or ("if __name__" in content)
-            has_print = "print(" in content
-            new_truncation_warn = "" if (has_main and has_print) else "still incomplete"
-            result = {
-                "step": "code",
-                "output": content,
-                "processed": processed,
-                "raw_output": combined,
-                "tokens": resp.get("usage", {}).get("total_tokens", 0),
-                "duration_s": 0,
-                "finish_reason": resp.get("choices", [{}])[0].get("finish_reason", ""),
-                "truncation_warning": new_truncation_warn,
-            }
-            # Re-emit step/end so experiment_runner re-runs the new code
-            retry_events.clear()
-            incomplete_events.clear()
-            ctx.emit("step/end", {
-                "step": step,
-                "run_id": session_id,
-                "result": result,
-                "tokens": result.get("tokens", 0),
-            })
-            retry_count += 1
-            if not result.get("truncation_warning") and not any(
-                e.get("reason") in ("code_error", "empty_stdout", "no_metric_lines")
-                for e in incomplete_events if e.get("run_id") == session_id
-            ):
-                print(f"  ↻ retry {retry_count} succeeded")
-                break
-            else:
-                print(f"  ↻ retry {retry_count} still incomplete")
+                print(f"\n  ↻ code self-heal attempt {attempt + 1}/2 ({reason})...")
+                try:
+                    resp = llm_call("你是 Python 工程师。修复代码直到能直接运行并输出真实指标。",
+                                    fix_user, max_tokens=8000)
+                    raw = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    from step_postprocess import process_step as _ps
+                    proc = _ps("code", raw)
+                    content = proc.get("code", raw)
+                    result = {
+                        "step": "code", "output": content, "processed": proc,
+                        "raw_output": raw,
+                        "tokens": resp.get("usage", {}).get("total_tokens", 0),
+                        "duration_s": 0,
+                        "finish_reason": resp.get("choices", [{}])[0].get("finish_reason", ""),
+                        "truncation_warning": "",
+                    }
+                    n_before = len(exp_events)
+                    retry_events.clear()
+                    incomplete_events.clear()
+                    step_end_payload["result"] = result
+                    ctx.emit("step/end", step_end_payload)
+                except Exception as e:
+                    logger.warning("code self-heal failed: %s", e)
+                    break
 
+            main_exp = next((e for e in exp_events[n_before:] if e.get("is_baseline")), None)
+            if main_exp:
+                result["returncode"] = main_exp.get("returncode")
+                result["stdout"] = main_exp.get("stdout", "")[:4000]
+                result["stderr"] = main_exp.get("stderr", "")[-1000:]
+                result["experiment_script"] = main_exp.get("script_path", "")
+                if (main_exp.get("returncode") == 0
+                        and _has_metric_lines(main_exp.get("stdout", ""))):
+                    multi_seed.run_baseline({
+                        "run_id": session_id, "code": main_exp.get("code", ""),
+                    })
+
+        runtime.mark_step_done(step, result=result, started_at=started_at,
+                               output_text=result.get("output", ""),
+                               tokens=result.get("tokens", 0),
+                               status="failed" if "error" in result else "succeeded")
         log.append(EventKind.STEP_END, {
-            "step": step,
-            "tokens": result.get("tokens", 0),
+            "step": step, "tokens": result.get("tokens", 0),
             "duration_s": result.get("duration_s"),
             "preview": (result.get("output") or result.get("error", ""))[:300],
         })
         results[step] = result
         prior_outputs[step] = result.get("output", "")
         total_tokens += result.get("tokens", 0)
-        # Print step result as we go (so the user sees live progress)
         out = result.get("output", "")
         if out:
-            print(f"\n=== [{step}] ({result.get('tokens', 0)} tokens) ===\n{out[:1200]}\n")
+            print(f"\n=== [{step}] ({result.get('tokens', 0)} tokens) ===\n{out[:800]}\n")
 
-    # Write a paper.md-style summary
-    paper_md = _build_paper(problem, results, total_tokens, profile_path.stem,
-                            data_analyzer=data_analyzer, llm_call=llm_call)
+    def _compose_paper() -> str:
+        return assemble_paper(
+            problem=problem, results=results, data_analyzer=data_analyzer,
+            literature=literature,
+            directions=[e for d in dir_events for e in (d.get("directions") or [])],
+            review=review_payload, audit=final_audit,
+            exp_events=exp_events,
+            llm_call=llm_call,
+            code_path=(results.get("code") or {}).get("experiment_script", ""),
+            run_id=session_id,
+        )
+
+    # ---- Self-review + self-refine loop ----
+    from labagent_self_reviewer import SelfReviewerPlugin
+    from labagent_self_refine import SelfRefinePlugin
+    sr = SelfReviewerPlugin(llm_call=llm_call, out_dir=out_root / "reviews")
+    refine_helper = SelfRefinePlugin(llm_call=llm_call, out_dir=out_root / "refine")
+    review_payload = None
+    final_audit = {}
+    refine_history: list[dict] = []
+    review_rounds = 0
+
+    def _run_review(tag: str, md: str) -> dict | None:
+        try:
+            (out_root / "reviews").mkdir(parents=True, exist_ok=True)
+            payload = sr.review_paper(md, run_id=tag)
+            (out_root / "reviews" / f"{tag}-review.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+            return payload
+        except Exception as e:
+            logger.warning("self-review failed (%s): %s", tag, e)
+            return None
+
+    paper_md = _compose_paper()
+    review_payload = _run_review(session_id, paper_md)
+    review_rounds += 1
+
+    for it in range(1, 3):
+        scores = (review_payload or {}).get("scores") or {}
+        avg = sum(scores.values()) / len(scores) if scores else 0.0
+        if not scores or avg >= 3.0:
+            break
+        print(f"\n  ⚡ Self-refine round {it} (review avg={avg:.2f} < 3.0)")
+        code_rw, writing_rw = refine_helper.get_refine_prompts(review_payload or {})
+        results_table = data_analyzer.build_table() if data_analyzer.collected else ""
+        try:
+            resp = llm_call(code_rw, problem + "\n\n【真实实验结果】\n" + results_table,
+                            max_tokens=8000)
+            raw = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
+            from step_postprocess import process_step as _ps
+            proc = _ps("code", raw)
+            code = proc.get("code", raw)
+            ev = ExperimentRunnerPlugin(timeout_s=60)._run_code(
+                _extract_code_block(code), run_id=f"{session_id}-refine{it}",
+                work_dir=out_root / "evidence",
+            )
+            ev.update({
+                "step": "code", "run_id": f"{session_id}-refine{it}",
+                "is_refine": True, "code": _extract_code_block(code),
+            })
+            exp_events.append(ev)
+            if ev.get("returncode") == 0 and _has_metric_lines(ev.get("stdout", "")):
+                data_analyzer._on_experiment(ev)
+                results["code"] = {
+                    "step": "code", "output": code, "processed": proc,
+                    "raw_output": raw, "returncode": 0,
+                    "tokens": resp.get("usage", {}).get("total_tokens", 0),
+                    "experiment_script": ev.get("script_path", ""),
+                }
+                prior_outputs["code"] = code
+                total_tokens += resp.get("usage", {}).get("total_tokens", 0)
+                multi_seed.run_baseline({"run_id": f"{session_id}-refine{it}", "code": ev["code"]})
+                print(f"    ✓ refined experiment succeeded (rc=0)")
+            else:
+                print(f"    ✗ refined experiment failed (rc={ev.get('returncode')})")
+        except Exception as e:
+            logger.warning("refine code failed: %s", e)
+        try:
+            resp_w = llm_call(writing_rw, problem + "\n\n【真实实验结果】\n" + results_table,
+                              max_tokens=4000)
+            raw_w = resp_w.get("choices", [{}])[0].get("message", {}).get("content", "")
+            from step_postprocess import process_step as _ps
+            proc_w = _ps("writing", raw_w)
+            results["writing"] = {
+                "step": "writing", "output": raw_w, "processed": proc_w,
+                "tokens": resp_w.get("usage", {}).get("total_tokens", 0),
+            }
+            total_tokens += resp_w.get("usage", {}).get("total_tokens", 0)
+        except Exception as e:
+            logger.warning("refine writing failed: %s", e)
+        paper_md = _compose_paper()
+        new_review = _run_review(f"{session_id}-refine{it}", paper_md)
+        review_rounds += 1
+        new_scores = (new_review or {}).get("scores") or {}
+        new_avg = sum(new_scores.values()) / len(new_scores) if new_scores else 0
+        refine_history.append({"round": it, "avg_before": avg, "avg_after": new_avg})
+        print(f"    📊 review avg: {avg:.2f} → {new_avg:.2f}")
+        if new_review:
+            review_payload = new_review
+        if new_avg >= 3.0:
+            break
+
+    paper_md = _compose_paper()
     paper_path = out_root / "paper.md"
     paper_path.write_text(paper_md, encoding="utf-8")
 
-    # ---- SELF-REVIEW: explicitly call the reviewer NOW so the result is
-    # available for the evolution plugin. The plugin will still see the
-    # session/end event (and persist to memory), but the explicit call
-    # ensures we have a review to inject.
-    review_payload = None
-    try:
-        from labagent_self_reviewer import SelfReviewerPlugin
-        # Use the configured llm_call (real LLM, not the diagnostic one)
-        sr = SelfReviewerPlugin(llm_call=llm_call,
-                                out_dir=out_root / "reviews")
-        # We don't need to call setup() because we just want .review_paper()
-        review_payload = sr.review_paper(paper_md, run_id=session_id)
-        # Persist
-        (out_root / "reviews" / f"{session_id}-review.json").write_text(
-            json.dumps(review_payload, ensure_ascii=False, indent=2), encoding="utf-8",
-        )
-        logger.info("self-review: %s (scores=%s)",
-                    review_payload.get("recommendation"),
-                    review_payload.get("scores"))
-    except Exception as e:
-        logger.warning("self-review pre-step failed: %s", e)
-        review_payload = None
-
-    # Emit session/end with paper_md + review so plugins can persist
+    # Final session/end: triggers LatexWriterPlugin and EvidenceGuardPlugin
     ctx.emit("session/end", {
         "run_id": session_id,
         "paper_md": paper_md,
         "paper_path": str(paper_path),
         "review": review_payload,
         "stage_results": {
-            s: {"status": "failed" if "error" in r else "completed",
-                "score": None,
-                "error": r.get("error", "")}
+            s: {"status": "failed" if "error" in r else "completed", "error": r.get("error", "")}
             for s, r in results.items()
         },
     })
     log.append(EventKind.SESSION_END, {
-        "run_id": session_id,
-        "total_tokens": total_tokens,
+        "run_id": session_id, "total_tokens": total_tokens,
         "review_rec": (review_payload or {}).get("recommendation", "unknown"),
     })
 
-    # Persist captured events as evidence
+    # Persist structured events as evidence
     evidence_dir = out_root / "evidence"
     evidence_dir.mkdir(parents=True, exist_ok=True)
     for i, ev in enumerate(exp_events):
@@ -748,94 +842,61 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str) -> int:
         (evidence_dir / f"incomplete_{i}.json").write_text(
             json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
         )
-    for i, ev in enumerate(ab_events):
+    for i, ev in enumerate(ab_events_from_disk(out_root / "ablations")):
         (out_root / "ablations" / f"event_{i}.json").write_text(
             json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
         )
-    for i, ev in enumerate(dir_events):
-        (out_root / "directions" / f"event_{i}.json").write_text(
-            json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",
-        )
 
-    # ---- SELF-REFINE LOOP: if review scores < threshold, re-run code +
-    # writing with review-aware prompts. This is the "self-evolution" core:
-    # the system reads its own mistakes and fixes them automatically.
-    if refine_plugin is not None and review_payload is not None:
-        scores = review_payload.get("scores") or {}
-        avg = sum(scores.values()) / len(scores) if scores else 0
-        if avg < 3:
-            print(f"\n  ⚡ Self-refine triggered (avg_score={avg:.1f} < 3)")
-            code_rw, writing_rw = refine_plugin.get_refine_prompts(review_payload)
-            # Re-run code step with review-aware prompt
-            print("    ↻ Re-generating code with review feedback...")
-            try:
-                resp = llm_call(code_rw, problem, max_tokens=8000)
-                new_code = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
-                from step_postprocess import process_step as _ps
-                processed = _ps("code", new_code)
-                code_content = processed.get("code", new_code)
-                # Re-run experiment
-                from labagent_experiment_runner.plugin import _extract_code
-                from labagent_experiment_runner.plugin import ExperimentRunnerPlugin
-                code_block = _extract_code(code_content)
-                if code_block:
-                    runner_inst = ExperimentRunnerPlugin(timeout_s=60)
-                    ev = runner_inst._run_code(code_block, run_id=f"{session_id}-refine")
-                    if ev["returncode"] == 0:
-                        results["code"] = {
-                            "output": code_content,
-                            "processed": processed,
-                            "raw_output": new_code,
-                            "tokens": resp.get("usage", {}).get("total_tokens", 0),
-                            "returncode": 0,
-                        }
-                        prior_outputs["code"] = code_content
-                        total_tokens += resp.get("usage", {}).get("total_tokens", 0)
-                        print(f"    ✓ Re-experiment succeeded (rc=0)")
-                        # Re-collect data
-                        if data_analyzer is not None:
-                            data_analyzer._on_experiment({
-                                "run_id": f"{session_id}-refine",
-                                "returncode": 0,
-                                "stdout": ev.get("stdout", ""),
-                            })
-            except Exception as e:
-                logger.warning("refine code re-gen failed: %s", e)
-                print(f"    ✗ Code re-generation failed: {e}")
-            # Re-write paper
-            paper_md = _build_paper(problem, results, total_tokens, profile_path.stem,
-                                    data_analyzer=data_analyzer, llm_call=llm_call)
-            paper_path.write_text(paper_md, encoding="utf-8")
-            # Re-review
-            try:
-                sr2 = SelfReviewerPlugin(llm_call=llm_call, out_dir=out_root / "reviews")
-                review_payload = sr2.review_paper(paper_md, run_id=f"{session_id}-refine")
-                (out_root / "reviews" / f"{session_id}-refine-review.json").write_text(
-                    json.dumps(review_payload, ensure_ascii=False, indent=2), encoding="utf-8",
-                )
-                new_scores = review_payload.get("scores") or {}
-                new_avg = sum(new_scores.values()) / len(new_scores) if new_scores else 0
-                print(f"    📊 Re-review: avg_score {avg:.1f} → {new_avg:.1f}")
-            except Exception as e:
-                logger.warning("refine re-review failed: %s", e)
+    if evidence_summaries:
+        final_audit = evidence_summaries[-1]
+    elif evidence_guard is not None:
+        final_audit = getattr(evidence_guard, "last_audit", {}) or {}
 
-    print(f"\n=== 落盘 ===\n  paper: {paper_path}\n  session: {log.path}\n  metrics: {out_root/'metrics'}\n  reviews: {out_root/'reviews'}\n  latex: {out_root/'latex'}\n  evidence: {evidence_dir}\n  directions: {out_root/'directions'}\n  ablations: {out_root/'ablations'}")
-    print(f"  total tokens: {total_tokens}")
-    if exp_events:
-        print(f"  experiments run: {len(exp_events)}")
-    if incomplete_events:
-        print(f"  ⚠️  incomplete experiments (no metric data): {len(incomplete_events)}")
-    if dir_events:
-        print(f"  research directions: {len(dir_events)}")
-    if ab_events:
-        print(f"  ablations proposed: {len(ab_events)}")
+    latex_path = out_root / "latex" / f"{session_id}.tex"
+    compile_info = compile_latex_pdf(latex_path)
+    if compile_info["compiled"]:
+        print(f"  pdf: {compile_info['pdf_path']}")
+    else:
+        print(f"  [warn] LaTeX compile skipped/failed: {compile_info.get('reason') or compile_info.get('tail', '')[-160:]}")
+    pipeline_stats = {
+        "pdf_path": str(Path(compile_info["pdf_path"]).relative_to(out_root)) if compile_info["compiled"] else "n/a",
+        "latex_compiled": compile_info["compiled"],
+        "experiments": len(exp_events),
+        "experiments_ok": sum(1 for e in exp_events if e.get("returncode") == 0),
+        "code_retries": code_retries,
+        "multi_seed_runs": sum(1 for e in exp_events if e.get("is_seed")),
+        "ablations": sum(1 for e in exp_events if e.get("is_ablation")),
+        "review_rounds": review_rounds,
+        "final_recommendation": (review_payload or {}).get("recommendation", "n/a"),
+        "paper_path": "paper.md",
+        "latex_path": str(latex_path.relative_to(out_root)) if latex_path.exists() else "n/a",
+        "refine_history": refine_history,
+        "mock_mode": is_mock,
+    }
+    runtime.finalize(status="completed", extra_files=["paper.md", "run_report.md"],
+                     audit=final_audit, pipeline=pipeline_stats)
     mgr.shutdown()
+    print(f"\n=== 落盘 ===\n  paper: {paper_path}\n  latex: {latex_path if latex_path.exists() else 'n/a'}"
+          f"\n  report: {out_root / 'run_report.md'}\n  evidence: {evidence_dir}"
+          f"\n  total tokens: {total_tokens}")
+    print(f"  experiments: {pipeline_stats['experiments_ok']}/{pipeline_stats['experiments']} ok"
+          f" · seeds: {pipeline_stats['multi_seed_runs']}"
+          f" · ablations: {pipeline_stats['ablations']}"
+          f" · review: {pipeline_stats['final_recommendation']}")
     return 0
 
-    print(f"\n=== 落盘 ===\n  paper: {paper_path}\n  session: {log.path}\n  metrics: {out_root/'metrics'}\n  reviews: {out_root/'reviews'}\n  latex: {out_root/'latex'}\n  evidence: {evidence_dir}")
-    print(f"  total tokens: {total_tokens}")
-    mgr.shutdown()
-    return 0
+
+def ab_events_from_disk(directory: Path) -> list[dict]:
+    """Return ablation proposal records persisted by AblationRunnerPlugin."""
+    if not directory.exists():
+        return []
+    out = []
+    for p in sorted(directory.glob("*-ablation.json")):
+        try:
+            out.append(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return out
 
 
 def _build_paper(problem: str, results: dict, total_tokens: int, profile: str,
@@ -968,6 +1029,13 @@ def main() -> int:
     parser.add_argument("--profiles-dir", type=Path,
                         default=_ROOT / "profiles")
     parser.add_argument("--verbose", "-v", action="store_true")
+    parser.add_argument("--resume", type=str, default=None,
+                        help="resume an existing run_id from its last checkpoint")
+    parser.add_argument("--run-id", type=str, default=None,
+                        help="explicit run id for the output directory")
+    parser.add_argument("--max-total-tokens", type=int, default=2_000_000)
+    parser.add_argument("--max-wall-seconds", type=float, default=3600.0)
+    parser.add_argument("--max-step-seconds", type=float, default=600.0)
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -984,7 +1052,14 @@ def main() -> int:
     if not args.problem:
         print("--problem is required (or use --list-profiles)", file=sys.stderr)
         return 2
-    return asyncio.run(_run_pipeline(profile_path, args.problem, args.provider))
+    budget = {
+        "max_total_tokens": args.max_total_tokens,
+        "max_wall_seconds": args.max_wall_seconds,
+        "max_step_seconds": args.max_step_seconds,
+    }
+    return asyncio.run(_run_pipeline(profile_path, args.problem, args.provider,
+                                     resume_from=args.resume, run_id=args.run_id,
+                                     budget=budget))
 
 
 if __name__ == "__main__":

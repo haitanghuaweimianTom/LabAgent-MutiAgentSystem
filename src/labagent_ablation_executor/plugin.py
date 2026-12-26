@@ -111,7 +111,11 @@ class AblationExecutorPlugin:
         baseline_output = payload.get("baseline_output") or ""
         # We need the original code — look for it in the stage_results
         # The original code is in the code step output
-        original_code = self._extract_original_code(baseline_output)
+        raw_code = (payload.get("code") or "").strip()
+        if raw_code and "```" not in raw_code:
+            original_code = raw_code
+        else:
+            original_code = self._extract_original_code(raw_code or baseline_output)
         if not original_code:
             logger.warning("ablation-executor: no original code found")
             return
@@ -131,6 +135,7 @@ class AblationExecutorPlugin:
             ev["step"] = "code"
             ev["ablation_name"] = name
             ev["ablation_modification"] = modification
+            ev["is_ablation"] = True
             # Persist
             (self._out_dir / f"{run_id}-{name}.json").write_text(
                 json.dumps(ev, ensure_ascii=False, indent=2), encoding="utf-8",

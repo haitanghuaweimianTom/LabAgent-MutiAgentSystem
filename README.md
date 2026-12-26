@@ -165,12 +165,65 @@
 
 ---
 
+
+### Evidence-driven publication pipeline (`labagent-run`)
+
+The plugin-based runner closes the full loop from a research problem to a
+compiled PDF. Every reported number is parsed from real subprocess stdout;
+references come from live arXiv records.
+
+```bash
+# Offline smoke test (deterministic mock LLM, no API key needed)
+python scripts/labagent_run.py --profile full --provider mock \
+  --problem "Urban bike-sharing rebalancing with multi-objective optimization"
+
+# Live run with any OpenAI-compatible endpoint
+export LABAGENT_LLM_BASE="https://your-endpoint/v1"
+export LABAGENT_LLM_KEY="..."
+export LABAGENT_LLM_MODEL="..."
+python scripts/labagent_run.py --profile full --provider auto \
+  --problem "Your research problem"
+
+# Resume an interrupted run / inspect environment
+python scripts/labagent_run.py --resume <run_id> --problem "..."
+python scripts/labagent_ctl.py doctor
+python scripts/labagent_ctl.py report <run_id>
+```
+
+Pipeline stages and evidence flow:
+
+1. **Literature**: arXiv retrieval provides real references and gap analysis.
+2. **Research tournament**: 3 candidate directions scored on novelty, feasibility, impact.
+3. **Modeling / code**: mathematical formulation and executable Python.
+4. **Experiment + self-heal**: subprocess execution; failures and missing metrics
+   are fed back to the LLM for up to 2 correction rounds.
+5. **Statistical rigor**: 3 seeded repetitions with mean ± std and 95% t-interval.
+6. **Ablation study**: component variants are generated and executed, not only proposed.
+7. **Review & refine**: ICLR-style 4-dimension review; scores below 3 trigger
+   review-aware code/writing regeneration and re-review (up to 2 rounds).
+8. **Assembly & LaTeX**: a publication-shaped paper with result/ablation/statistics
+   tables and real references, rendered to ctexart LaTeX and compiled to PDF via `xelatex`.
+
+Output layout (`outputs/<run_id>/`):
+
+```
+paper.md                  # assembled paper
+paper.md -> latex/<id>.tex, latex/<id>.pdf   # LaTeX source + compiled PDF
+run_report.md             # pipeline metrics, stage timeline, evidence audit
+evidence/experiment_*.json  # subprocess stdout/stderr/code for every run
+analysis/metrics_table.json
+ablations/                # ablation proposals and executions
+directions/               # research direction tournament
+reviews/                  # ICLR-style reviews across rounds
+runtime/                  # manifest, checkpoint, trace, run_report.json
+```
+
 ## 快速开始
 
 ### 安装
 
 ```bash
-git clone https://github.com/haitanghuaweimianTom/MathModel-MutiAgentSystem.git
+git clone https://github.com/haitanghuaweimianTom/LabAgent-MutiAgentSystem.git
 cd MathModel-MutiAgentSystem
 pip install -r requirements.txt
 ```

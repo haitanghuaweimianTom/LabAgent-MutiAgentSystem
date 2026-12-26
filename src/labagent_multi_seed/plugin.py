@@ -139,6 +139,13 @@ class MultiSeedPlugin:
         code = _extract_code(text)
         if not code:
             return
+        self.run_baseline({"run_id": payload.get("run_id", "run"), "code": code})
+
+    def run_baseline(self, payload: dict[str, Any]) -> None:
+        """Run N seeded repetitions of a successful baseline experiment."""
+        code = payload.get("code") or ""
+        if not code:
+            return
         run_id = payload.get("run_id", "run")
         logger.info("multi-seed: re-running code %d times with seeds %s",
                      self._n_seeds, self._seeds[:self._n_seeds])
@@ -149,6 +156,8 @@ class MultiSeedPlugin:
                                 run_id, seed)
             ev["step"] = "code"
             ev["seed_index"] = i
+            ev["seed"] = seed
+            ev["is_seed"] = True
             if self._ctx is not None:
                 self._ctx.emit("experiment/result", ev)
             all_results.append(ev)

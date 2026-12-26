@@ -93,12 +93,59 @@
 
 ---
 
+
+### 证据驱动的全链路论文流水线（`labagent-run`）
+
+插件化运行器把「研究问题 → 真实实验 → 论文 → 可编译 PDF」完整打通。论文中的全部数值均来自子进程真实输出，参考文献来自 arXiv 实时检索结果。
+
+```bash
+# 离线冒烟（确定性 mock，无需 API Key）
+python scripts/labagent_run.py --profile full --provider mock \
+  --problem "城市共享单车潮汐调度：多目标优化与强化学习"
+
+# 接入任意 OpenAI 兼容端点
+export LABAGENT_LLM_BASE="https://your-endpoint/v1"
+export LABAGENT_LLM_KEY="..."
+export LABAGENT_LLM_MODEL="..."
+python scripts/labagent_run.py --profile full --provider auto \
+  --problem "你的研究问题"
+
+# 断点续跑 / 环境预检
+python scripts/labagent_run.py --resume <run_id> --problem "..."
+python scripts/labagent_ctl.py doctor
+```
+
+链路闭环：
+
+1. **文献**：arXiv 检索真实论文，支撑缺口分析与参考文献。
+2. **方向 tournament**：3 个候选方向按新颖性、可行性、影响力打分择优。
+3. **建模与代码**：输出数学形式化与可独立执行的 Python 脚本。
+4. **实验与自愈**：子进程真实执行；报错或缺失指标时把 stderr 回灌 LLM，最多 2 轮修正。
+5. **统计显著性**：3 个随机种子重复实验，输出 mean ± std 与 95% t 置信区间。
+6. **消融实验**：生成并真实运行组件消融变体，形成对比表。
+7. **自审与自修**：ICLR 风格 4 维评审；均分低于 3 时按审稿意见重写代码与论文并重审（最多 2 轮）。
+8. **组装与排版**：按会议论文结构组装正文、结果表、消融表、统计表与真实参考文献，转换为 ctexart LaTeX 并调用 `xelatex` 编译 PDF。
+
+产物目录（`outputs/<run_id>/`）：
+
+```
+paper.md                        # 组装后的论文正文
+latex/<run_id>.tex / .pdf       # LaTeX 源与编译后的 PDF
+run_report.md                   # 管线指标、阶段时间线、证据审计
+evidence/experiment_*.json      # 每次实验的 stdout/stderr/代码
+analysis/metrics_table.json     # 指标汇总
+ablations/                      # 消融提议与执行结果
+directions/                     # 研究方向 tournament
+reviews/                        # 各轮自审结果
+runtime/                        # manifest、checkpoint、trace、run_report.json
+```
+
 ## 快速开始
 
 ### 安装
 
 ```bash
-git clone https://github.com/haitanghuaweimianTom/MathModel-MutiAgentSystem.git
+git clone https://github.com/haitanghuaweimianTom/LabAgent-MutiAgentSystem.git
 cd MathModel-MutiAgentSystem
 pip install -r requirements.txt
 ```

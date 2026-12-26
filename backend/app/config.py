@@ -4,7 +4,7 @@
 
 import json
 import os
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 from pydantic import model_validator
 from pydantic_settings import BaseSettings
 
@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     # 本地开发默认放开：前端端口与访问方式不固定（localhost/127.0.0.1/局域网IP + 3000~3002），
     # 写死端口列表会漏导致前端拉不到数据。allow_credentials=False 时 ["*"] 安全且更通用。
     # 生产环境用 backend/.env 的 CORS_ORIGINS 收紧。
-    cors_origins: List[str] = ["*"]
+    cors_origins: Union[List[str], str] = ["*"]
 
     @model_validator(mode="before")
     @classmethod
@@ -26,12 +26,16 @@ class Settings(BaseSettings):
         if isinstance(data, dict) and "cors_origins" in data:
             v = data["cors_origins"]
             if isinstance(v, str):
+                v_clean = v.strip()
                 # 支持 JSON 数组格式 ["http://...", "..."]
-                if v.startswith("["):
-                    data["cors_origins"] = json.loads(v)
+                if v_clean.startswith("["):
+                    try:
+                        data["cors_origins"] = json.loads(v_clean)
+                    except Exception:
+                        data["cors_origins"] = [s.strip(" '\"") for s in v_clean.strip("[]").split(",") if s.strip()]
                 else:
-                    # 支持逗号分隔格式
-                    data["cors_origins"] = [origin.strip() for origin in v.split(",") if origin.strip()]
+                    # 支持逗号分隔格式或单个字符串
+                    data["cors_origins"] = [origin.strip() for origin in v_clean.split(",") if origin.strip()]
         return data
 
     default_model: str = ""

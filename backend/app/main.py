@@ -47,6 +47,7 @@ from .routers.pdf import router as pdf_router
 from .routers.discussion import router as discussion_router
 from .routers.datasources import router as datasources_router
 from .routers.proxy import router as proxy_router
+from .routers.labagent_api import router as labagent_router
 from .core.provider_config import migrate_legacy_to_new, get_default_provider, list_custom_providers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -207,6 +208,8 @@ app.include_router(pdf_router, prefix="/api/v1")
 app.include_router(discussion_router, prefix="/api/v1")
 app.include_router(datasources_router, prefix="/api/v1")
 app.include_router(proxy_router, prefix="/api/v1")
+app.include_router(labagent_router, prefix="/api/v1")
+app.include_router(labagent_router, prefix="/api/v2")
 
 
 @app.get("/")

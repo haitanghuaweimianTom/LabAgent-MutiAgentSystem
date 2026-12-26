@@ -41,3 +41,7 @@ nltk>=3.8.0               # 自然语言处理工具
 
 # 可选：LLaMA-Factory（推荐用于 QLoRA 训练）
 # llamafactory>=0.8.0     # 取消注释以启用
+
+# Physical unit consistency & MILP solver codegen
+pint>=0.22
+pulp>=2.7
