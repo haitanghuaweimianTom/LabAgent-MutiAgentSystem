@@ -226,6 +226,7 @@ class DataAnalyzerPlugin:
         llm_call,
         header: str = "## 4. Results & Analysis",
         max_narrative_words: int = 200,
+        output_language: str = "zh",
     ) -> str:
         """Like build_results_md but adds an LLM-generated narrative.
 
@@ -238,20 +239,34 @@ class DataAnalyzerPlugin:
         # First, get the data table
         data_block = self.build_results_md("")
         # Ask the LLM to interpret
-        user_prompt = (
-            f"【研究问题】{problem}\n\n"
-            f"【真实实验数据表格】\n{data_block}\n\n"
-            "请基于**上述真实数据**撰写一段 Results & Discussion 叙述(150-200 字,中文),"
-            "包含:① 数据呈现的关键对比;② 改善幅度的实际意义(是否显著);"
-            "③ 该方法有效或失效的原因(基于数据推断)。\n"
-            "**严格要求**:所有数字必须来自上述表格,不要编造任何未在表格中出现的指标或百分比。"
-        )
-        try:
-            resp = llm_call(
-                "你是一位严谨的科研分析专家。基于真实实验数据写 Results & Discussion 段,严禁编造数字。",
-                user_prompt,
-                max_tokens=1500,
+        if output_language == "en":
+            user_prompt = (
+                f"[Research problem] {problem}\n\n"
+                f"[Real experiment metrics table]\n{data_block}\n\n"
+                "Based **only on the real data above**, write a Results & Discussion "
+                "paragraph (150-200 words, English) covering: (1) the key comparisons "
+                "shown by the data; (2) the practical significance of the improvement "
+                "(is it meaningful); (3) why the method works or fails (inferred from "
+                "the data).\n"
+                "**Hard requirement**: every number must come from the table above; "
+                "do not invent metrics or percentages that do not appear in it."
             )
+            system_prompt = ("You are a rigorous research analyst. Write the Results & "
+                             "Discussion paragraph in English based on real experiment "
+                             "data; never fabricate numbers.")
+        else:
+            user_prompt = (
+                f"【研究问题】{problem}\n\n"
+                f"【真实实验数据表格】\n{data_block}\n\n"
+                "请基于**上述真实数据**撰写一段 Results & Discussion 叙述(150-200 字,中文),"
+                "包含:① 数据呈现的关键对比;② 改善幅度的实际意义(是否显著);"
+                "③ 该方法有效或失效的原因(基于数据推断)。\n"
+                "**严格要求**:所有数字必须来自上述表格,不要编造任何未在表格中出现的指标或百分比。"
+            )
+            system_prompt = ("你是一位严谨的科研分析专家。基于真实实验数据写 Results & "
+                             "Discussion 段,严禁编造数字。")
+        try:
+            resp = llm_call(system_prompt, user_prompt, max_tokens=1500)
             content = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
             # Strip any thinking patterns
             content = re.sub(

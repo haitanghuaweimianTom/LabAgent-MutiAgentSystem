@@ -107,17 +107,28 @@ class SelfReviewerPlugin:
             encoding="utf-8",
         )
 
-    def review_paper(self, paper: str, *, run_id: str = "run") -> dict[str, Any]:
+    def review_paper(self, paper: str, *, run_id: str = "run",
+                     output_language: str = "zh") -> dict[str, Any]:
         """Public: review a paper (used by tests and CLI)."""
+        system = REVIEWER_SYSTEM
+        if output_language == "en":
+            system += (" Write all review text (issues, summary, recommendation) "
+                       "in English.")
         user = (
             "请审阅以下论文:\n\n"
             "===\n"
             f"{paper[:8000]}"
             "\n===\n\n"
             "请按 system 要求以 JSON 输出评审结果。"
+        ) if output_language == "zh" else (
+            "Review the following paper:\n\n"
+            "===\n"
+            f"{paper[:8000]}"
+            "\n===\n\n"
+            "Output the review as JSON as required by the system prompt."
         )
         try:
-            resp = self._llm(REVIEWER_SYSTEM, user, max_tokens=2000)
+            resp = self._llm(system, user, max_tokens=2000)
             content = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
             parsed = _first_json(content) or {}
             return {

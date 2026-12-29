@@ -371,6 +371,34 @@ python -m pytest tests/test_output_guarantee.py -v
 
 ---
 
+## Conference Paper Templates
+
+The pipeline can emit the final paper in official conference styles via
+`--template`; style files are vendored under `templates/styles/` and copied
+next to the generated `.tex` before compilation.
+
+```bash
+python scripts/labagent_run.py --profile quick --template iclr2026 --problem "your problem"
+```
+
+| Template | Vendored style files | Language |
+| --- | --- | --- |
+| `generic-cn` (default) | — | Chinese (ctexart) |
+| `iclr2026` | iclr2026_conference.sty, fancyhdr.sty, natbib.sty | English |
+| `neurips2026` | neurips_2026.sty | English |
+| `acl` | acl.sty | English |
+
+English templates also switch the assembled paper to English section headers
+(see `labagent_pipeline.paper_templates.SECTION_STRINGS`). Missing style
+files produce a compile warning instead of a silent fallback; new templates
+are added by appending an entry to `CONFERENCE_TEMPLATES` and dropping the
+official `.sty` into `templates/styles/`.
+
+Tests: `tests/test_paper_templates.py` (registry, preambles, bilingual
+assembly, style copying, and a real ICLR compile when xelatex is available).
+
+---
+
 ## License
 
 MIT License

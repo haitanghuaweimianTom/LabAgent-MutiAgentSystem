@@ -313,6 +313,32 @@ python -m pytest tests/test_output_guarantee.py -v
 
 ---
 
+## 会议论文模板
+
+管线支持 `--template` 参数把最终论文输出为官方会议样式；样式文件随仓库
+放在 `templates/styles/`，编译前自动复制到 `.tex` 旁边。
+
+```bash
+python scripts/labagent_run.py --profile quick --template iclr2026 --problem "你的问题"
+```
+
+| 模板 | 随包样式文件 | 语言 |
+| --- | --- | --- |
+| `generic-cn`（默认） | — | 中文（ctexart） |
+| `iclr2026` | iclr2026_conference.sty、fancyhdr.sty、natbib.sty | 英文 |
+| `neurips2026` | neurips_2026.sty | 英文 |
+| `acl` | acl.sty | 英文 |
+
+英文模板同时切换论文组装的节标题为英文（见
+`labagent_pipeline.paper_templates.SECTION_STRINGS`）。样式文件缺失时给出
+编译警告，不做静默降级；新增模板只需在 `CONFERENCE_TEMPLATES` 加一项并把
+官方 `.sty` 放入 `templates/styles/`。
+
+测试：`tests/test_paper_templates.py`（注册表、导言区、双语组装、样式复制，
+以及 xelatex 可用时的 ICLR 真实编译）。
+
+---
+
 ## License
 
 MIT License

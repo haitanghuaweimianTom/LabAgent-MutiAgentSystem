@@ -123,8 +123,10 @@ def _md_to_tex_sections(md: str) -> str:
     return _HEADING_RE.sub(repl, md)
 
 
-def markdown_to_latex(paper_md: str, run_id: str = "run") -> str:
-    """Render Markdown paper into a complete ctexart LaTeX document."""
+def markdown_to_latex(paper_md: str, run_id: str = "run", template: str = "generic-cn") -> str:
+    """Render Markdown paper into a complete LaTeX document for the template."""
+    from labagent_pipeline.paper_templates import get_template
+    tpl = get_template(template)
     text = paper_md or ""
     # Extract fenced code blocks into placeholders before line processing
     blocks: list[str] = []
@@ -139,6 +141,7 @@ def markdown_to_latex(paper_md: str, run_id: str = "run") -> str:
     out: list[str] = []
     i = 0
     in_list: Optional[str] = None
+    title_emitted = False
     while i < len(lines):
         ln = lines[i]
         fence_m = re.fullmatch(r"\x00FENCE(\d+)\x00", ln.strip())
@@ -180,7 +183,13 @@ def markdown_to_latex(paper_md: str, run_id: str = "run") -> str:
             level = len(h.group(1))
             title = _inline(h.group(2).strip())
             if level == 1:
-                out.append("\\maketitle")
+                # Only the first level-1 heading becomes the paper title;
+                # later ones (e.g. inside step outputs) degrade to sections.
+                if not title_emitted:
+                    title_emitted = True
+                    out.append("\\maketitle")
+                else:
+                    out.append(f"\\section*{{{title}}}")
             elif level == 2:
                 out.append(f"\\section*{{{title}}}")
                 out.append(f"\\addcontentsline{{toc}}{{section}}{{{title}}}")
@@ -234,22 +243,22 @@ def markdown_to_latex(paper_md: str, run_id: str = "run") -> str:
     tm = re.search(r"^#\s+(.+)$", paper_md or "", re.MULTILINE)
     if tm:
         title = tm.group(1).strip()
-    preamble = "\n".join([
-        r"\documentclass[11pt,a4paper]{ctexart}",
-        r"\usepackage{amsmath,amssymb}",
-        r"\usepackage{graphicx}",
-        r"\usepackage{hyperref}",
-        r"\usepackage[margin=1in]{geometry}",
-        r"\usepackage{booktabs}",
+    preamble_lines = [tpl["documentclass"], *tpl["packages"]]
+    preamble_lines += [
         f"\\title{{{_inline(title)}}}",
-        r"\author{LabAgent}",
-        r"\date{\today}",
+        f"\\author{{{tpl['author']}}}",
+    ]
+    if tpl.get("toc", True):
+        preamble_lines.append(r"\date{\today}")
+    preamble_lines += [
         "",
         r"\begin{document}",
-        f"% Run: {run_id}",
-        r"\tableofcontents",
-        "",
-    ])
+        f"% Run: {run_id}  Template: {template}",
+    ]
+    if tpl.get("toc", True):
+        preamble_lines.append(r"\tableofcontents")
+    preamble_lines.append("")
+    preamble = "\n".join(preamble_lines)
     return preamble + "\n".join(out) + "\n\\end{document}\n"
 
 
@@ -257,8 +266,9 @@ class LatexWriterPlugin:
     name = "latex_writer"
     inject = []
 
-    def __init__(self, out_dir: Path | str = None) -> None:
+    def __init__(self, out_dir: Path | str = None, template: str = "generic-cn") -> None:
         self._out_dir = Path(out_dir) if out_dir else None
+        self._template = template
         self._ctx: Optional[Context] = None
 
     def setup(self, ctx: Context) -> None:
@@ -271,7 +281,8 @@ class LatexWriterPlugin:
         if not paper:
             return
         run_id = payload.get("run_id", "run")
-        tex = self._render(paper, run_id=run_id)
+        template = payload.get("template") or self._template
+        tex = self._render(paper, run_id=run_id, template=template)
         out_dir = self._out_dir
         if out_dir is None:
             paper_path = payload.get("paper_path")
@@ -286,5 +297,5 @@ class LatexWriterPlugin:
         if self._ctx is not None:
             self._ctx.emit("paper/latex", {"run_id": run_id, "tex": tex, "path": str(tex_path)})
 
-    def _render(self, paper_md: str, run_id: str = "run") -> str:
-        return markdown_to_latex(paper_md, run_id=run_id)
+    def _render(self, paper_md: str, run_id: str = "run", template: str = "generic-cn") -> str:
+        return markdown_to_latex(paper_md, run_id=run_id, template=template)

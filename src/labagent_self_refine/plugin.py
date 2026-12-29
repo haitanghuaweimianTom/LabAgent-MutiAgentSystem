@@ -45,6 +45,34 @@ REFINE_WRITING_SYSTEM = (
     "5. 确保论文完整性,不要截断"
 )
 
+# English counterparts for conference templates (iclr2026 / neurips2026 / acl).
+REFINE_CODE_SYSTEM_EN = (
+    "You are a Python engineer. Your previously generated code was criticised "
+    "by the reviewer.\n"
+    "The reviewer's main issues:\n{issues}\n\n"
+    "Regenerate the code addressing that feedback. Requirements:\n"
+    "1. Wrap the code in ```python ... ```\n"
+    "2. Implement and compare at least 1 strong baseline\n"
+    "3. Print key metrics as `metric_name: value` lines at the end\n"
+    "4. Include an `if __name__ == \"__main__\":` block\n"
+    "5. Use the real dataset directly (see the dataset information below)\n"
+    "6. The code must be complete and runnable, never truncated"
+)
+
+REFINE_WRITING_SYSTEM_EN = (
+    "You are an academic paper writing expert. Your previously written paper was "
+    "criticised by the reviewer.\n"
+    "The reviewer's main issues:\n{issues}\n\n"
+    "Rewrite the paper addressing that feedback. Requirements:\n"
+    "1. Write entirely in English\n"
+    "2. Clear structure: abstract + introduction + method + implementation + "
+    "results + conclusion\n"
+    "3. Never fabricate numbers — only use metrics that actually appear in the "
+    "experiment output\n"
+    "4. Method descriptions must be concrete, not just a list of component names\n"
+    "5. Keep the paper complete, never truncate it"
+)
+
 
 class SelfRefinePlugin:
     name = "self_refine"
@@ -114,7 +142,7 @@ class SelfRefinePlugin:
         logger.info("self-refine: iteration %d/%d triggered (avg_score=%.1f)",
                      self._iteration, self._max_iter, avg_score)
 
-    def get_refine_prompts(self, review: dict) -> tuple[str, str]:
+    def get_refine_prompts(self, review: dict, output_language: str = "zh") -> tuple[str, str]:
         """Return (code_refine_system, writing_refine_system) from a review dict."""
         major_issues = review.get("major_issues") or []
         minor_issues = review.get("minor_issues") or []
@@ -123,6 +151,11 @@ class SelfRefinePlugin:
         ) + "\n" + "\n".join(
             f"- Minor: {m}" for m in minor_issues[:3]
         )
+        if output_language == "en":
+            return (
+                REFINE_CODE_SYSTEM_EN.format(issues=issues_text),
+                REFINE_WRITING_SYSTEM_EN.format(issues=issues_text),
+            )
         return (
             REFINE_CODE_SYSTEM.format(issues=issues_text),
             REFINE_WRITING_SYSTEM.format(issues=issues_text),

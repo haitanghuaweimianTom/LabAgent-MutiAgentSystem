@@ -175,6 +175,15 @@ def process_writing(raw: str) -> dict[str, Any]:
 
     # Now drop the Keywords line from the abstract.
     abstract = re.sub(r"\n\nKeywords:.*$", "", after_thinking, flags=re.DOTALL).rstrip() + "\n"
+    # If the model returned a full paper (refine rewrites do), keep only the
+    # abstract block so the assembler does not embed the whole paper.
+    m = re.search(
+        r"(?:^|\n)#{1,3}\s*\**Abstract\**\s*:?.*?\n(.*?)(?=\n#{1,3}\s|\Z)",
+        abstract, re.DOTALL | re.IGNORECASE,
+    )
+    if m and m.group(1).strip():
+        return {"format": "structured", "abstract": m.group(1).strip(),
+                "keywords": keywords, "raw": raw}
     # And keep the 【 ... 】 section
     abstract = _extract_chinese_sections(abstract) or abstract.strip()
 

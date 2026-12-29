@@ -102,14 +102,41 @@ def _search_arxiv(query: str, max_results: int = 8) -> list[dict]:
     return papers
 
 
-def build_literature_block(papers: list[dict]) -> str:
+def build_literature_block(papers: list[dict], language: str = "zh") -> str:
     """Format papers as a prompt-injectable literature review block."""
     if not papers:
         return "_(No papers found from arxiv)_"
-    lines = [
-        "【Recent Papers from arxiv — analyze gaps for novelty】",
-        "",
-    ]
+    if language == "en":
+        header = "[Recent Papers from arxiv — analyze gaps for novelty]"
+        task = [
+            "**Your task**:",
+            "1. Analyse the **methods and limitations** of the papers above "
+            "(1-2 weaknesses per paper)",
+            "2. Identify **common gaps**: which problems remain unsolved? which "
+            "assumptions are questionable?",
+            "3. Propose **1 novel research direction** based on the gaps (not a "
+            "repackaging of existing methods)",
+            "4. Explain why your direction is better than the methods above "
+            "(concrete advantages)",
+            "",
+            "**Don't**: just list the papers; invent papers that don't exist; say "
+            "only that 'more research is needed'",
+            "**Do**: point out concretely which paper's which assumption/method has "
+            "which problem, and how your method solves it",
+        ]
+    else:
+        header = "【Recent Papers from arxiv — analyze gaps for novelty】"
+        task = [
+            "**你的任务**:",
+            "1. 分析上述论文的**方法和局限**(每个论文找1-2个不足)",
+            "2. 找出**共同缺口**:哪些问题没人解决?哪些假设不合理?",
+            "3. 基于缺口提出**1个新颖的研究方向**(不是已有方法的拼装)",
+            "4. 说明你的方向为什么比上述方法更好(具体优势)",
+            "",
+            "**不要**:简单罗列论文;编造不存在的论文;只说'需要更多研究'这种空话",
+            "**要**:具体指出哪个论文的哪个假设/方法有什么问题,你的方法如何解决",
+        ]
+    lines = [header, ""]
     for i, p in enumerate(papers, 1):
         authors_str = ", ".join(p["authors"][:2])
         if len(p["authors"]) > 2:
@@ -119,16 +146,7 @@ def build_literature_block(papers: list[dict]) -> str:
         lines.append(f"   {p['abstract'][:300]}...")
         lines.append(f"   URL: {p['url']}")
         lines.append("")
-    lines.extend([
-        "**你的任务**:",
-        "1. 分析上述论文的**方法和局限**(每个论文找1-2个不足)",
-        "2. 找出**共同缺口**:哪些问题没人解决?哪些假设不合理?",
-        "3. 基于缺口提出**1个新颖的研究方向**(不是已有方法的拼装)",
-        "4. 说明你的方向为什么比上述方法更好(具体优势)",
-        "",
-        "**不要**:简单罗列论文;编造不存在的论文;只说'需要更多研究'这种空话",
-        "**要**:具体指出哪个论文的哪个假设/方法有什么问题,你的方法如何解决",
-    ])
+    lines.extend(task)
     return "\n".join(lines)
 
 
@@ -156,7 +174,7 @@ class PaperSearchPlugin:
         logger.info("paper-search: searching arxiv for '%s'", query)
         papers = _search_arxiv(query, self._max)
         logger.info("paper-search: found %d papers", len(papers))
-        block = build_literature_block(papers)
+        block = build_literature_block(papers, language=getattr(self, '_language', 'zh'))
         if self._ctx is not None:
             self._ctx.emit("paper_search/results", {
                 "query": query,
@@ -164,12 +182,12 @@ class PaperSearchPlugin:
                 "block": block,
             })
 
-    def search_with_papers(self, problem: str) -> tuple[str, list[dict]]:
+    def search_with_papers(self, problem: str, language: str = "zh") -> tuple[str, list[dict]]:
         """Return (formatted literature block, raw paper records)."""
         terms = _extract_search_terms(problem)
         query = " AND ".join(terms[:4])
         papers = _search_arxiv(query, self._max)
-        return build_literature_block(papers), papers
+        return build_literature_block(papers, language=language), papers
 
     def search_for_problem(self, problem: str) -> str:
         """Search arxiv for a problem and return the formatted literature block."""

@@ -280,6 +280,80 @@ _STEP_PROMPTS = {
     ),
 }
 
+# English step prompts for conference templates (iclr2026 / neurips2026 / acl).
+# Constraints mirror the Chinese originals one-to-one; only the output
+# language differs.
+_STEP_PROMPTS_EN = {
+    "research": (
+        "You are a rigorous research assistant specialising in literature review "
+        "and gap analysis.\n"
+        "For the research problem given by the user, **based on the real paper list "
+        "provided below**, do the following:\n"
+        "1. **Per-paper analysis**: what is each paper's core method? What are its "
+        "limitations or questionable assumptions?\n"
+        "2. **Common gaps**: what problems do these papers all fail to solve?\n"
+        "3. **Novel direction**: propose ONE concrete new research direction that "
+        "addresses the gap (not a repackaging of existing methods).\n"
+        "4. **Advantages**: why is your direction better than the methods above "
+        "(concrete comparison)?\n\n"
+        "Output structure: (1) paper analysis, (2) research gaps, (3) novel "
+        "direction, (4) expected contribution.\n"
+        "Total length <= 800 words. **Never invent papers that do not exist; only "
+        "analyse the real papers listed below.**"
+    ),
+    "debate": (
+        "You are a research quality reviewer who has just received the proposed "
+        "research direction. List 3 potential weaknesses or risks, 1-2 sentences "
+        "each, straight to the point."
+    ),
+    "modeling": (
+        "You are a mathematical modelling expert. Based on the research background "
+        "above, design a mathematical modelling plan for the problem. Output JSON: "
+        '{"sub_problems": [{"id": "sp1", "description": ..., "model_type": ..., '
+        '"formulation": ...}], "assumptions": [...], "notation": {}}.'
+    ),
+    "code": (
+        "You are a Python engineer. Based on the modelling plan above, generate "
+        "executable Python code. **SOTA-critical requirements (reviewers will "
+        "check these!)**:\n"
+        "1. Wrap the code in ```python ... ```. Use numpy/scipy/matplotlib; the "
+        "program must run end-to-end and print key numeric results.\n"
+        "2. **Implement and compare at least 1 strong baseline** (random / greedy / "
+        "simple heuristic) in the **same script**: run the baseline first and print "
+        "baseline metrics, then run the proposed method and print proposed metrics.\n"
+        "3. **At the end, print key metrics as `metric_name: value` lines**, e.g. "
+        "`total_cost: 123.45`, `avg_wait: 5.6`, `vehicle_wear: 0.42`.\n"
+        "4. **Include an `if __name__ == \"__main__\":` block** so the script runs "
+        "directly via `python script.py`.\n"
+        "5. (Recommended) produce 1-2 comparison figures with matplotlib via "
+        "plt.savefig.\n"
+        "6. (Recommended) add a % improvement column, e.g. `cost_reduction_pct: 23.5`."
+    ),
+    "writing": (
+        "You are a rigorous academic writer. Based on the research background and "
+        "modelling above, write the paper abstract. **Hard requirements**: 200-300 "
+        "words; structure: (1) research problem, (2) method, (3) main results, "
+        "(4) significance. **Never fabricate numbers** — do not write X%, N-fold "
+        "speedups or any concrete percentages; those numbers must come from the "
+        "experiment data section (metrics produced by the actual run). Describe the "
+        "method qualitatively (e.g. 'significantly reduces', 'clearly outperforms', "
+        "'scales to thousands of stations'); the results sentence should only say "
+        "that the experiments validate the effectiveness of the method, or be left "
+        "empty. Provide 3-5 keywords."
+    ),
+    "review": (
+        "You are a peer-review expert. Review along 4 dimensions "
+        "(novelty / soundness / clarity / significance), 1-5 points each, give a "
+        "one-sentence assessment and an overall acceptance recommendation "
+        "(accept/revise/reject)."
+    ),
+    "compile": (
+        "You are a paper editor. Summarise the core method and contribution of "
+        "this research in 1-2 sentences (<= 60 words). **Describe only the method "
+        "and contribution; never fabricate numbers or percentages.**"
+    ),
+}
+
 
 def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) -> str:
     """Build the user prompt for a step, including prior step outputs as context.
@@ -295,14 +369,27 @@ def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) ->
     return "\n".join(parts)
 
 
+def _step_user_prompt_en(step: str, problem: str, prior_outputs: dict[str, str]) -> str:
+    """English counterpart of _step_user_prompt for conference templates."""
+    parts = [f"[Research problem] {problem}"]
+    for s, out in prior_outputs.items():
+        if out:
+            parts.append(f"\n\n[Output of previous step: {s}]\n{out[:2000]}")
+    return "\n".join(parts)
+
+
 # ----- Step runner -----
 
 def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
                       evolution_context: str = "", grounding_block: str = "",
-                      literature_block: str = ""):
+                      literature_block: str = "", output_language: str = "zh"):
     """Build a step runner for one step."""
-    system = _STEP_PROMPTS.get(step, f"你是研究助手,处理步骤 {step}。")
-    user = _step_user_prompt(step, problem, prior)
+    if output_language == "en":
+        system = _STEP_PROMPTS_EN.get(step, f"You are a research assistant handling the {step} step.")
+        user = _step_user_prompt_en(step, problem, prior)
+    else:
+        system = _STEP_PROMPTS.get(step, f"你是研究助手,处理步骤 {step}。")
+        user = _step_user_prompt(step, problem, prior)
     # Inject evolution lessons into the system prompt when present
     if evolution_context:
         system = system + "\n\n" + evolution_context
@@ -323,6 +410,13 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
         "review": 2500,
         "compile": 1500,
     }.get(step, 2000)
+    # Reasoning models spend the token budget on hidden chain-of-thought before
+    # emitting content; scale the cap accordingly (LABAGENT_MAX_TOKEN_SCALE=2).
+    try:
+        _tok_scale = float(os.environ.get("LABAGENT_MAX_TOKEN_SCALE", "1") or 1)
+    except ValueError:
+        _tok_scale = 1.0
+    max_tok = int(max_tok * max(_tok_scale, 1.0))
 
     # Late import to avoid circular import risk at module load
     from step_postprocess import process_step
@@ -332,7 +426,13 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
             t0 = time.time()
             try:
                 resp = llm_call(system, user, max_tokens=max_tok)
-                raw_content = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
+                msg = resp.get("choices", [{}])[0].get("message", {}) or {}
+                raw_content = msg.get("content", "") or ""
+                # Reasoning-model fallback: some providers return empty
+                # content with the answer in reasoning_content (or the
+                # reasoning eats the whole budget). Surface it instead.
+                if not raw_content.strip():
+                    raw_content = msg.get("reasoning_content", "") or ""
                 processed = process_step(step, raw_content)
                 # Pick the user-facing field for downstream use
                 if processed.get("format") == "code_block":
@@ -401,6 +501,18 @@ def _load_dotenv() -> None:
         }
         if "custom" not in _AUTO_CHAIN:
             _AUTO_CHAIN.insert(0, "custom")
+    # Optional secondary custom provider (e.g. aggregator fallback).
+    base2, key2, model2 = (os.environ.get("LABAGENT_LLM_BASE2"),
+                           os.environ.get("LABAGENT_LLM_KEY2"),
+                           os.environ.get("LABAGENT_LLM_MODEL2"))
+    if base2 and key2 and model2:
+        _PROVIDERS["custom2"] = {
+            "base": base2.rstrip("/"), "model": model2, "key_env": None,
+            "key_default": key2, "protocol": "openai-chat",
+        }
+        if "custom2" not in _AUTO_CHAIN:
+            idx = _AUTO_CHAIN.index("custom") + 1 if "custom" in _AUTO_CHAIN else 0
+            _AUTO_CHAIN.insert(idx, "custom2")
 
 
 _load_dotenv()
@@ -456,13 +568,20 @@ def _sanitize_child_env() -> dict:
 
 async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
                         resume_from: str | None = None, run_id: str | None = None,
-                        budget: dict | None = None) -> int:
+                        budget: dict | None = None,
+                        template: str = "generic-cn") -> int:
     """End-to-end paper pipeline: evidence -> analysis -> paper -> review -> LaTeX."""
     from labagent.plugin import Context, EventKind, PluginManager, SessionLog
     from labagent.plugin.session_log import derive_session_id
     from labagent_runtime import BudgetConfig, RuntimeSession, BudgetExceeded
     from labagent_pipeline import assemble_paper
+    from labagent_pipeline.paper_templates import (
+        CONFERENCE_TEMPLATES, copy_style_files, get_template,
+    )
     import yaml
+
+    tpl_cfg = get_template(template)
+    tpl_language = tpl_cfg["language"]
 
     logger = logging.getLogger("labagent")
     llm_call = _make_llm_call(provider)
@@ -606,7 +725,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
     literature: list[dict] = []
     if paper_search is not None:
         try:
-            literature_block, literature = paper_search.search_with_papers(problem)
+            literature_block, literature = paper_search.search_with_papers(problem, language=tpl_language)
             logger.info("arxiv: retrieved %d real papers", len(literature))
         except Exception as e:
             logger.warning("arxiv search failed: %s", e)
@@ -628,7 +747,8 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         log.append(EventKind.STEP_START, {"step": step})
         runner = _make_step_runner(llm_call, step, problem, prior_outputs,
                                    evolution_context, grounding_block,
-                                   literature_block if step == "research" else "")
+                                   literature_block if step == "research" else "",
+                                   output_language=tpl_language)
         result = await runner({"step": step}, ctx)
         n_before = len(exp_events)
         step_end_payload = {
@@ -718,6 +838,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
             llm_call=llm_call,
             code_path=(results.get("code") or {}).get("experiment_script", ""),
             run_id=session_id,
+            language=tpl_language,
         )
 
     # ---- Self-review + self-refine loop ----
@@ -733,7 +854,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
     def _run_review(tag: str, md: str) -> dict | None:
         try:
             (out_root / "reviews").mkdir(parents=True, exist_ok=True)
-            payload = sr.review_paper(md, run_id=tag)
+            payload = sr.review_paper(md, run_id=tag, output_language=tpl_language)
             (out_root / "reviews" / f"{tag}-review.json").write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8",
             )
@@ -752,7 +873,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         if not scores or avg >= 3.0:
             break
         print(f"\n  ⚡ Self-refine round {it} (review avg={avg:.2f} < 3.0)")
-        code_rw, writing_rw = refine_helper.get_refine_prompts(review_payload or {})
+        code_rw, writing_rw = refine_helper.get_refine_prompts(review_payload or {}, output_language=tpl_language)
         results_table = data_analyzer.build_table() if data_analyzer.collected else ""
         try:
             resp = llm_call(code_rw, problem + "\n\n【真实实验结果】\n" + results_table,
@@ -820,6 +941,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         "run_id": session_id,
         "paper_md": paper_md,
         "paper_path": str(paper_path),
+        "template": template,
         "review": review_payload,
         "stage_results": {
             s: {"status": "failed" if "error" in r else "completed", "error": r.get("error", "")}
@@ -853,6 +975,9 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         final_audit = getattr(evidence_guard, "last_audit", {}) or {}
 
     latex_path = out_root / "latex" / f"{session_id}.tex"
+    style_info = copy_style_files(template, latex_path.parent)
+    if style_info["missing"]:
+        print(f"  [warn] template styles missing (compile may fall back): {style_info['missing']}")
     compile_info = compile_latex_pdf(latex_path)
     if compile_info["compiled"]:
         print(f"  pdf: {compile_info['pdf_path']}")
@@ -1021,9 +1146,15 @@ def main() -> int:
     parser.add_argument("--problem", type=str, default="",
                         help="problem statement")
     parser.add_argument("--provider",
-                        choices=["auto", "mock", "minimax", "minimax-local", "spark", "deepseek"],
+                        choices=["auto", "mock", "minimax", "minimax-local", "spark", "deepseek",
+                                 "custom", "custom2"],
                         default="auto",
                         help="LLM provider (default: auto, tries each in fallback chain)")
+    from labagent_pipeline.paper_templates import CONFERENCE_TEMPLATES as _TPL
+    parser.add_argument("--template",
+                        choices=sorted(_TPL),
+                        default="generic-cn",
+                        help="Paper template (generic-cn, iclr2026, neurips2026, acl)")
     parser.add_argument("--list-profiles", action="store_true",
                         help="print available profiles and exit")
     parser.add_argument("--profiles-dir", type=Path,
@@ -1059,7 +1190,7 @@ def main() -> int:
     }
     return asyncio.run(_run_pipeline(profile_path, args.problem, args.provider,
                                      resume_from=args.resume, run_id=args.run_id,
-                                     budget=budget))
+                                     budget=budget, template=args.template))
 
 
 if __name__ == "__main__":
