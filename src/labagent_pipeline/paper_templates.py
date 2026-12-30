@@ -195,3 +195,67 @@ def copy_style_files(template_name: str, tex_dir: Path) -> dict:
         elif not dst.exists():
             missing.append(fname)
     return {"copied": copied, "missing": missing}
+
+
+# ---------------------------------------------------------------------------
+# Venue paper-structure skeletons. Each entry mirrors the canonical section
+# flow expected by the venue's official template (Abstract is implicit and
+# handled separately). The skeleton drives: (a) the polish-pass prompts so the
+# rewritten prose follows the venue's structure, and (b) the flow reviewer's
+# structural audit.
+# ---------------------------------------------------------------------------
+
+_PAPER_SKELETONS: dict[str, list[dict]] = {
+    # Chinese lab-report style (ctexart).
+    "generic-cn": [
+        {"key": "intro", "title": "1. 引言", "brief": "研究背景与动机、问题定义、本文贡献"},
+        {"key": "related", "title": "2. 相关工作", "brief": "基于真实文献的gap分析"},
+        {"key": "method", "title": "3. 方法", "brief": "模型概述、公式推导、评价指标、假设与符号"},
+        {"key": "setup", "title": "4. 实验设置", "brief": "任务、数据、执行协议、指标、基线"},
+        {"key": "results", "title": "5. 结果与分析", "brief": "指标表、讨论、统计显著性、消融"},
+        {"key": "discussion", "title": "6. 讨论与局限", "brief": "结果解读、风险、评审意见回应"},
+        {"key": "conclusion", "title": "7. 结论", "brief": "贡献总结与后续工作"},
+    ],
+    # ICLR: canonical flow per the official iclr2026 style.
+    "iclr2026": [
+        {"key": "intro", "title": "Introduction", "brief": "motivation, problem definition, contributions; end with a contribution list"},
+        {"key": "related", "title": "Related Work", "brief": "positioning against real cited work, gap statement"},
+        {"key": "method", "title": "Proposed Method", "brief": "formal setup, model, objective, evaluation metrics"},
+        {"key": "setup", "title": "Experimental Setup", "brief": "datasets, baselines, implementation details, protocol"},
+        {"key": "results", "title": "Results", "brief": "main tables, analysis, ablations, significance"},
+        {"key": "conclusion", "title": "Conclusion & Limitations", "brief": "takeaways, honest limitations, reproducibility statement"},
+    ],
+    # NeurIPS: mirrors neurips_2026.sty conventions.
+    "neurips2026": [
+        {"key": "intro", "title": "Introduction", "brief": "motivation, contributions, paper organization"},
+        {"key": "related", "title": "Related Work", "brief": "related literature and differences"},
+        {"key": "method", "title": "Method", "brief": "setup, proposed model, objective, metrics"},
+        {"key": "setup", "title": "Experiments", "brief": "setup, baselines, datasets, implementation"},
+        {"key": "results", "title": "Results & Analysis", "brief": "tables, ablation, significance analysis"},
+        {"key": "discussion", "title": "Discussion & Broader Impact", "brief": "limitations, reproducibility statement, societal impact"},
+        {"key": "conclusion", "title": "Conclusion", "brief": "summary and future work"},
+    ],
+    # ACL: the official template REQUIRES a Limitations section.
+    "acl": [
+        {"key": "intro", "title": "Introduction", "brief": "motivation, task definition, contributions"},
+        {"key": "related", "title": "Related Work", "brief": "prior approaches and differences"},
+        {"key": "method", "title": "Approach", "brief": "formalisation, model architecture, training objective"},
+        {"key": "setup", "title": "Experimental Setup", "brief": "data, baselines, metrics, hyperparameters"},
+        {"key": "results", "title": "Results & Analysis", "brief": "main results, analysis, error cases"},
+        {"key": "conclusion", "title": "Conclusion", "brief": "findings"},
+        {"key": "limitations", "title": "Limitations", "brief": "mandatory section: honest limitations and risks"},
+    ],
+}
+
+
+def get_skeleton(template_name: str) -> list[dict]:
+    """Return the venue paper-structure skeleton for a template."""
+    return _PAPER_SKELETONS.get(template_name, _PAPER_SKELETONS["generic-cn"])
+
+
+def skeleton_briefs(template_name: str) -> str:
+    """Render the skeleton as a compact text block for prompts/audits."""
+    lines = []
+    for i, sec in enumerate(get_skeleton(template_name), 1):
+        lines.append(f"{i}. {sec['title']} — {sec['brief']}")
+    return "\n".join(lines)

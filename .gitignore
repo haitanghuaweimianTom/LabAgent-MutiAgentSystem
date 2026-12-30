@@ -147,3 +147,4 @@ rr_work
 /*.csv
 /*.zip
 /bike_data/
+.labagent/

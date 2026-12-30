@@ -1,0 +1,25 @@
+# LabAgent figure style — vendored, deterministic paper figures.
+# Every experiment script MUST plt.style.use(<path to this file>).
+# Single-column friendly: figure width ~3.5in at 300dpi.
+figure.figsize: 3.5, 2.6
+figure.dpi: 300
+savefig.dpi: 300
+savefig.bbox: tight
+font.size: 8
+axes.titlesize: 8
+axes.labelsize: 8
+legend.fontsize: 7
+xtick.labelsize: 7
+ytick.labelsize: 7
+lines.linewidth: 1.4
+lines.markersize: 4
+axes.prop_cycle: cycler('color', ['0C5DA5', 'C209C1', '00B3B0', '8B0000', '469B76', 'FF9500', 'BFBFBF'])
+axes.spines.top: False
+axes.spines.right: False
+axes.grid: True
+grid.alpha: 0.25
+grid.linewidth: 0.5
+legend.frameon: False
+legend.loc: best
+pdf.fonttype: 42
+ps.fonttype: 42

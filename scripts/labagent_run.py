@@ -246,7 +246,15 @@ _STEP_PROMPTS = {
     "modeling": (
         "你是一位数学建模专家。基于上述研究背景,请为问题设计数学建模方案。"
         "输出 JSON: {\"sub_problems\": [{\"id\": \"sp1\", \"description\": ..., \"model_type\": ..., \"formulation\": ...}],"
-        " \"assumptions\": [...], \"notation\": {}}。"
+        " \"assumptions\": [...], \"notation\": {}}。\n\n"
+        "**可实验性硬约束 (违反即方案失败)**:\n"
+        "- 方案必须能在一个 Python 脚本内、60 秒内、**离线**完成数值实验;"
+        "不依赖网络下载、GPU 或外部服务。\n"
+        "- 每个 sub_problem 必须给出**可测量**的评价指标 (metric),"
+        "且指标能由脚本真实计算;禁止只写'应评估 X'而不给出可计算定义。\n"
+        "- 若完整愿景复杂,选择**一个核心可验证子问题**做深,不要罗列多个无法"
+        "验证的组件。下游评审会逐条核对'方法声称的组件'与'实验实际覆盖的组件'"
+        "是否一致,声称了却没实验验证会被直接判为重大缺陷。"
     ),
     "code": (
         "你是一位 Python 工程师。基于上述建模方案,生成可执行 Python 代码。"
@@ -258,9 +266,24 @@ _STEP_PROMPTS = {
         "   **先跑 baseline 输出 baseline metrics,再跑 proposed 输出 proposed metrics**。\n"
         "3. **代码末尾用 print 输出 `metric_name: value` 格式的关键指标**, "
         "   格式如 `total_cost: 123.45` `avg_wait: 5.6` `vehicle_wear: 0.42`。\n"
+        "   **指标覆盖要求**:建模方案中列出的每一个可测指标都必须有对应的"
+        "   print 行;逐方法对比用前缀区分,如 `gru_rmse: ...` `stgnn_rmse: ...` "
+        "   `proposed_rmse: ...`,让每个基线与 proposed 的同一指标都各占一行。"
         "4. **必须包含 `if __name__ == \"__main__\":` 块**,让脚本可直接 `python script.py` 跑出数据。\n"
         "5. (推荐) 用 matplotlib 出 1-2 张对比图并 plt.savefig 保存。\n"
-        "6. (推荐) 对比表里加一栏 % 改善, 例如 `cost_reduction_pct: 23.5`。"
+        "6. (推荐) 对比表里加一栏 % 改善, 例如 `cost_reduction_pct: 23.5`。\n\n"
+        "**反偷懒红线 (违反即失败)**:\n"
+        "- 严禁输出占位符/玩具代码:例如对 1..N 求和、打印常量、"
+        "  `metric_sum`/`metric_average` 这类与建模方案无关的指标。"
+        "  每一个 metric 都必须来自对**建模方案中具体模型**的真实计算"
+        "  (仿真/求解/拟合一体化),指标名应与建模方案的量纲对应"
+        "  (如 total_rebalancing_cost、service_level、rmse)。\n"
+        "- 若建模方案复杂,允许合理简化 (缩小规模、降低网格分辨率、"
+        "  用简化求解器),但**必须保留核心模型结构**并在注释中说明简化点。"
+        "  简化后跑不出结果,也比输出与问题无关的玩具数字好。\n"
+        "7. **数据获取约束**:所有数据必须在脚本内生成 (numpy 固定随机种子的"
+        "  合成/仿真数据) 或读取 pilot_data 目录下的本地文件;严禁用 "
+        "  urllib/requests 等下载外部数据集——运行环境离线,下载必然失败。"
     ),
     "writing": (
         "你是一位严谨的科研作者。基于上述研究背景与建模,撰写论文摘要。"
@@ -310,7 +333,20 @@ _STEP_PROMPTS_EN = {
         "You are a mathematical modelling expert. Based on the research background "
         "above, design a mathematical modelling plan for the problem. Output JSON: "
         '{"sub_problems": [{"id": "sp1", "description": ..., "model_type": ..., '
-        '"formulation": ...}], "assumptions": [...], "notation": {}}.'
+        '"formulation": ...}], "assumptions": [...], "notation": {}}.\n\n'
+        "**Experimental-tractability hard constraints (violating any fails the "
+        "plan)**:\n"
+        "- The plan MUST be experimentally verifiable in ONE Python script, "
+        "within 60 seconds, fully OFFLINE: no network downloads, no GPU, no "
+        "external services.\n"
+        "- Every sub_problem must specify **measurable** evaluation metrics that "
+        "the script can actually compute; never write 'X should be evaluated' "
+        "without a computable definition.\n"
+        "- If the full vision is complex, go deep on ONE core verifiable "
+        "sub-problem instead of listing multiple unverifiable components. The "
+        "downstream reviewer cross-checks whether the components claimed in the "
+        "method match what the experiments actually cover; claims without "
+        "experimental coverage are flagged as major flaws."
     ),
     "code": (
         "You are a Python engineer. Based on the modelling plan above, generate "
@@ -323,11 +359,34 @@ _STEP_PROMPTS_EN = {
         "baseline metrics, then run the proposed method and print proposed metrics.\n"
         "3. **At the end, print key metrics as `metric_name: value` lines**, e.g. "
         "`total_cost: 123.45`, `avg_wait: 5.6`, `vehicle_wear: 0.42`.\n"
+        "   **Metric-coverage requirement**: every metric named in the modelling "
+        "   plan must have a corresponding print line; use per-method prefixes "
+        "   for comparisons, e.g. `gru_rmse: ...`, `stgnn_rmse: ...`, "
+        "   `proposed_rmse: ...`, so each baseline and the proposed method each "
+        "   get a line for the same metric.\n"
         "4. **Include an `if __name__ == \"__main__\":` block** so the script runs "
         "directly via `python script.py`.\n"
         "5. (Recommended) produce 1-2 comparison figures with matplotlib via "
         "plt.savefig.\n"
-        "6. (Recommended) add a % improvement column, e.g. `cost_reduction_pct: 23.5`."
+        "6. (Recommended) add a % improvement column, e.g. `cost_reduction_pct: "
+        "23.5`.\n\n"
+        "**Anti-laziness red lines (violating any of these is a failure)**:\n"
+        "- NEVER output placeholder/toy code: e.g. summing 1..N, printing "
+        "constants, or `metric_sum`/`metric_average`-style metrics unrelated to "
+        "the modelling plan. Every metric MUST come from actually computing the "
+        "**specific model described in the modelling plan** (simulation / "
+        "solver / fitting); metric names should correspond to the plan's "
+        "quantities (e.g. total_rebalancing_cost, service_level, rmse).\n"
+        "- If the plan is complex, a reasonable simplification is allowed "
+        "(smaller scale, coarser grid, simplified solver), but the **core model "
+        "structure must be preserved** and simplifications noted in comments. "
+        "A simplified run that produces results beats toy numbers unrelated to "
+        "the problem.\n"
+        "7. **Data-sourcing constraint**: all data must be generated inside the "
+        "script (synthetic/simulated data via numpy with a fixed random seed) or "
+        "read from local files under pilot_data/. NEVER download external "
+        "datasets via urllib/requests — the runtime is offline and any download "
+        "will fail."
     ),
     "writing": (
         "You are a rigorous academic writer. Based on the research background and "
@@ -355,6 +414,20 @@ _STEP_PROMPTS_EN = {
 }
 
 
+# Per-step prior-output truncation budget (characters). The code step needs
+# the FULL modelling specification; truncating it to the default 2000 chars
+# was observed to make the code LLM fall back to toy placeholder code.
+# The writing step also benefits from more context for the abstract.
+_PRIOR_LIMITS: dict[str, dict[str, int]] = {
+    "code": {"modeling": 12000, "research": 3000, "debate": 1500},
+    "writing": {"modeling": 5000, "research": 3000},
+}
+
+
+def _prior_limit(step: str, src: str, default: int = 2000) -> int:
+    return _PRIOR_LIMITS.get(step, {}).get(src, default)
+
+
 def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) -> str:
     """Build the user prompt for a step, including prior step outputs as context.
 
@@ -365,7 +438,7 @@ def _step_user_prompt(step: str, problem: str, prior_outputs: dict[str, str]) ->
     parts = [f"【研究问题】{problem}"]
     for s, out in prior_outputs.items():
         if out:
-            parts.append(f"\n\n【前序步骤 {s} 的输出】\n{out[:2000]}")
+            parts.append(f"\n\n【前序步骤 {s} 的输出】\n{out[:_prior_limit(step, s)]}")
     return "\n".join(parts)
 
 
@@ -374,7 +447,7 @@ def _step_user_prompt_en(step: str, problem: str, prior_outputs: dict[str, str])
     parts = [f"[Research problem] {problem}"]
     for s, out in prior_outputs.items():
         if out:
-            parts.append(f"\n\n[Output of previous step: {s}]\n{out[:2000]}")
+            parts.append(f"\n\n[Output of previous step: {s}]\n{out[:_prior_limit(step, s)]}")
     return "\n".join(parts)
 
 
@@ -382,7 +455,8 @@ def _step_user_prompt_en(step: str, problem: str, prior_outputs: dict[str, str])
 
 def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
                       evolution_context: str = "", grounding_block: str = "",
-                      literature_block: str = "", output_language: str = "zh"):
+                      literature_block: str = "", output_language: str = "zh",
+                      goal_block: str = ""):
     """Build a step runner for one step."""
     if output_language == "en":
         system = _STEP_PROMPTS_EN.get(step, f"You are a research assistant handling the {step} step.")
@@ -393,6 +467,23 @@ def _make_step_runner(llm_call, step: str, problem: str, prior: dict[str, str],
     # Inject evolution lessons into the system prompt when present
     if evolution_context:
         system = system + "\n\n" + evolution_context
+    # Inject the research goal (venue / metrics / SOTA targets) into the
+    # steps that must align with it: topic selection, experiment design and
+    # abstract writing.
+    if goal_block and step in ("research", "modeling", "writing", "code"):
+        system = system + "\n\n" + goal_block
+    # Figure-style governance for the code step (vendored mplstyle).
+    if step == "code":
+        style_path = _ROOT / "templates" / "figures" / "labagent.mplstyle"
+        if style_path.exists():
+            style_rule = (
+                f"\n\n**图风格统一 (必须遵守)**:脚本开头必须 "
+                f"`import matplotlib.pyplot as plt` 且 "
+                f"`plt.style.use('{style_path}')`;配色用该 style 的调色板,"
+                f"禁止随机颜色;输出文件用语义名(如 rmse_by_horizon.png),"
+                f"禁止 fig1.png 类命名;dpi 由 style 统一为 300。"
+            )
+            user = user + style_rule
     # Inject dataset metadata into code step user prompt
     if step == "code" and grounding_block:
         user = user + "\n\n" + grounding_block
@@ -523,6 +614,27 @@ def _has_metric_lines(stdout: str) -> bool:
     return _has_metrics(stdout or "")
 
 
+# Metric-name fragments that indicate toy/placeholder output rather than a
+# real experiment (e.g. "metric_sum: 5050" from summing 1..N). Detected after
+# a *successful* run so the self-heal loop retries instead of accepting it.
+_TOY_METRIC_FRAGMENTS = (
+    "metric_sum", "metric_average", "metric_mean", "metric_total",
+    "sum_1_to", "sum_of_",
+)
+
+
+def _looks_toy_metrics(stdout: str) -> bool:
+    names = [ln.split(":", 1)[0].strip().lower()
+             for ln in (stdout or "").splitlines() if ":" in ln]
+    names = [n for n in names if n]
+    if not names:
+        return False
+    toy_hits = sum(1 for n in names if any(f in n for f in _TOY_METRIC_FRAGMENTS))
+    # Toy only when ALL metric names are placeholder-like (a real experiment
+    # reports domain metrics such as rmse / total_cost / service_level).
+    return toy_hits == len(names)
+
+
 def _extract_code_block(text: str) -> str:
     from labagent_experiment_runner.plugin import _extract_code
     return _extract_code(text or "") or ""
@@ -576,12 +688,24 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
     from labagent_runtime import BudgetConfig, RuntimeSession, BudgetExceeded
     from labagent_pipeline import assemble_paper
     from labagent_pipeline.paper_templates import (
-        CONFERENCE_TEMPLATES, copy_style_files, get_template,
+        CONFERENCE_TEMPLATES, copy_style_files, get_template, skeleton_briefs,
     )
     import yaml
 
+    # /goal support: an explicit CLI --template wins; otherwise the template
+    # from the persisted research goal (.labagent/goal.json) is used.
+    from labagent_goal import goal_prompt_block, load_goal
+    goal = load_goal()
+    if template == "generic-cn" and goal and goal.get("template"):
+        template = goal["template"]
+        print(f"  [goal] template from /goal: {template}")
+    goal_block = goal_prompt_block(goal)
+    if goal_block:
+        print("  [goal] research goal injected into pipeline prompts")
+
     tpl_cfg = get_template(template)
     tpl_language = tpl_cfg["language"]
+    tpl_skeleton = skeleton_briefs(template)
 
     logger = logging.getLogger("labagent")
     llm_call = _make_llm_call(provider)
@@ -748,7 +872,8 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         runner = _make_step_runner(llm_call, step, problem, prior_outputs,
                                    evolution_context, grounding_block,
                                    literature_block if step == "research" else "",
-                                   output_language=tpl_language)
+                                   output_language=tpl_language,
+                                   goal_block=goal_block)
         result = await runner({"step": step}, ctx)
         n_before = len(exp_events)
         step_end_payload = {
@@ -763,17 +888,27 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
             for attempt in range(2):
                 main_exp = next((e for e in exp_events[n_before:] if e.get("is_baseline")), None)
                 if (main_exp and main_exp.get("returncode") == 0
-                        and _has_metric_lines(main_exp.get("stdout", ""))):
+                        and _has_metric_lines(main_exp.get("stdout", ""))
+                        and not _looks_toy_metrics(main_exp.get("stdout", ""))):
                     break
                 code_retries += 1
                 stderr_tail = (main_exp or {}).get("stderr", "")[-800:]
-                reason = "code_error" if main_exp and main_exp.get("returncode") != 0 else "no_metric_lines"
+                if main_exp and main_exp.get("returncode") != 0:
+                    reason = "code_error"
+                elif main_exp and _looks_toy_metrics(main_exp.get("stdout", "")):
+                    reason = "toy_metrics"
+                else:
+                    reason = "no_metric_lines"
                 fix_user = (
                     f"上一版 Python 代码执行失败或无有效指标 (reason={reason})。\n\n"
                     f"stderr / 诊断:\n```\n{stderr_tail or '未输出 metric_name: value 指标'}\n```\n\n"
                     "请输出**完整、可直接运行的修正版代码**，用 ```python``` 包裹，"
                     "必须包含 `if __name__ == \"__main__\":` 块，并 print 至少 2 个 "
-                    "`metric_name: value` 格式的真实指标。只输出代码，不要解释。"
+                    "`metric_name: value` 格式的真实指标。只输出代码，不要解释。\n\n"
+                    "**反偷懒红线**:严禁输出占位符/玩具代码(对 1..N 求和、打印常量、"
+                    "与建模方案无关的 metric_sum/metric_average 等)。指标必须来自对"
+                    "建模方案中具体模型的真实计算;复杂时可合理缩小规模,但必须保留"
+                    "核心模型结构。玩具指标会被检测并判为失败。"
                 )
                 print(f"\n  ↻ code self-heal attempt {attempt + 1}/2 ({reason})...")
                 try:
@@ -807,7 +942,8 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
                 result["stderr"] = main_exp.get("stderr", "")[-1000:]
                 result["experiment_script"] = main_exp.get("script_path", "")
                 if (main_exp.get("returncode") == 0
-                        and _has_metric_lines(main_exp.get("stdout", ""))):
+                        and _has_metric_lines(main_exp.get("stdout", ""))
+                        and not _looks_toy_metrics(main_exp.get("stdout", ""))):
                     multi_seed.run_baseline({
                         "run_id": session_id, "code": main_exp.get("code", ""),
                     })
@@ -828,6 +964,149 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         if out:
             print(f"\n=== [{step}] ({result.get('tokens', 0)} tokens) ===\n{out[:800]}\n")
 
+    # ---- LLM polish pass: notes -> academic prose + LaTeX math ----
+    # Raw step outputs type-set poorly: the research notes dump worksheet
+    # headings as the Introduction, and the modeling JSON carries ASCII-math
+    # ("L=sum_tau sum_{i,h} ...") that renders as garbage in the PDF. The
+    # polish pass rewrites both into publication prose; all math must stay in
+    # $...$ spans because the LaTeX writer preserves only those.
+    # Polish prompts follow the system-carries-rules / user-carries-data split:
+    # putting the rules inside the user prompt caused the model to ECHO the
+    # instructions back as prose, which then flowed into the paper.
+    SYS_POLISH_INTRO_ZH = (
+        "你是学术论文改写专家。任务:把文献调研阶段的原始笔记改写成论文的 "
+        "Introduction。规则:\n"
+        "1. 学术散文体,结构:研究背景与动机 → 问题定义 → 现有方法不足"
+        "(简要,保留 [n] 引用编号) → 本文贡献(必须与实际方法一致,不新增组件)。\n"
+        "2. 严禁工作笔记式标题;严禁编造具体数字;贡献只做定性陈述;\n"
+        "3. 数学符号一律用 $...$ 包裹的 LaTeX;\n"
+        "4. 直接输出 Introduction 正文,不要任何解释、不要复述任务要求。\n\n"
+        "会议结构要求:\n" + tpl_skeleton
+    )
+    SYS_POLISH_METHOD_ZH = (
+        "你是学术论文改写专家。任务:把数学建模方案的 JSON 规格(含伪代码式公式)"
+        "改写成规范的 Methodology 章节。规则:\n"
+        "1. 学术散文体;所有数学符号与公式一律用 $...$ 包裹的 LaTeX 数学;"
+        "核心目标函数单独成行;禁止 sum_tau/mean(...) 等伪代码写法;\n"
+        "2. 结构:模型概述 → 模型构建 → 损失函数(逐项解释) → 校准策略 → "
+        "评价指标定义 → 基线设置(按方案的实际情况组织);\n"
+        "3. 禁止出现 JSON 字段名与 bullet 式规格;只使用方案中真实存在的组件、"
+        "假设与指标,不得新增;保留 Assumptions 与 Notation 小节;\n"
+        "4. 直接输出 Methodology 正文,不要任何解释、不要复述任务要求。\n\n"
+        "会议结构要求:\n" + tpl_skeleton
+    )
+    USER_POLISH_INTRO_ZH = (
+        "请基于以下材料撰写论文 Introduction 正文。\n\n"
+        "【实际方法】\n{method_summary}\n\n【原始笔记】\n{notes}"
+    )
+    USER_POLISH_METHOD_ZH = "请基于以下建模方案撰写 Methodology 章节正文。\n\n【建模方案】\n{plan}"
+
+    SYS_POLISH_INTRO_EN = (
+        "You are an academic rewriting expert. Task: rewrite the raw "
+        "literature-review notes into a proper paper Introduction. Rules:\n"
+        "1. Academic prose: background & motivation → problem definition → "
+        "limitations of existing work (brief, keep [n] citations) → "
+        "contributions (must match the actual method; no invented components).\n"
+        "2. No worksheet headings; never fabricate numbers; qualitative "
+        "contributions only.\n"
+        "3. All math symbols in $...$ LaTeX.\n"
+        "4. Output the Introduction body only — no explanations, never echo "
+        "these instructions.\n\n"
+        "Venue structure requirements:\n" + tpl_skeleton
+    )
+    SYS_POLITH_METHOD_EN = (
+        "You are an academic rewriting expert. Task: rewrite the JSON "
+        "modelling plan (pseudo-code style formulas) into a proper Methodology "
+        "section. Rules:\n"
+        "1. Academic prose; all math in $...$ LaTeX spans; core objective on "
+        "its own line; no pseudo-code like sum_tau or mean(...).\n"
+        "2. Structure: overview → model construction → loss (term by term) → "
+        "calibration → metric definitions → baselines (organise by the plan's "
+        "actual content).\n"
+        "3. Never mention JSON field names or bullet specs; only use components, "
+        "assumptions and metrics that exist in the plan; keep Assumptions and "
+        "Notation subsections.\n"
+        "4. Output the Methodology body only — no explanations, never echo "
+        "these instructions.\n\n"
+        "Venue structure requirements:\n" + tpl_skeleton
+    )
+    USER_POLISH_INTRO_EN = (
+        "Write the paper Introduction body from the materials below.\n\n"
+        "[Actual method]\n{method_summary}\n\n[Raw notes]\n{notes}"
+    )
+    USER_POLISH_METHOD_EN = (
+        "Write the Methodology section body from the modelling plan below.\n\n"
+        "[Modelling plan]\n{plan}"
+    )
+
+    # Instruction-echo detector: the polish LLM occasionally copies the task
+    # instructions back as prose (page-filling garbage). Any such output must
+    # be discarded so the assembler falls back to raw cleaned step output.
+    _ECHO_MARKERS = (
+        "直接输出正文", "不要解释", "不要复述", "严禁", "不得新增",
+        "保留 [n]", "保留[n]", "不要编造", "不要标题", "不要编号",
+        "改写成论文", "改写成论文的", "学术散文体", "会议结构要求",
+        "任务要求", "输出正文,不要", "不要前后缀",
+        "output the body text only", "never echo", "no explanations",
+        "do not fabricate", "venue structure requirements",
+    )
+
+    def _polish_quality_ok(text: str) -> bool:
+        if not text or len(text.strip()) < 300:
+            return False
+        hits = sum(1 for m in _ECHO_MARKERS if m in text)
+        # A real section never quotes the task instructions; even 2 distinct
+        # echo markers means the model copied the prompt.
+        return hits < 2
+
+    async def _polish_intro() -> str:
+        plan = (results.get("modeling") or {}).get("output", "")
+        notes = (results.get("research") or {}).get("output", "")
+        if not notes or not plan:
+            return ""
+        if tpl_language == "en":
+            sys_p, user_p = SYS_POLISH_INTRO_EN, USER_POLISH_INTRO_EN
+        else:
+            sys_p, user_p = SYS_POLISH_INTRO_ZH, USER_POLISH_INTRO_ZH
+        resp = llm_call(sys_p,
+                        user_p.format(method_summary=plan[:3000], notes=notes[:6000]),
+                        max_tokens=3500)
+        out = (resp.get("choices", [{}])[0].get("message", {}).get("content", "") or "").strip()
+        if not _polish_quality_ok(out):
+            logger.warning("polish intro rejected by quality gate (echo markers)")
+            return ""
+        return out
+
+    async def _polish_method() -> str:
+        plan = (results.get("modeling") or {}).get("output", "")
+        if not plan:
+            return ""
+        if tpl_language == "en":
+            sys_p, user_p = SYS_POLITH_METHOD_EN, USER_POLISH_METHOD_EN
+        else:
+            sys_p, user_p = SYS_POLISH_METHOD_ZH, USER_POLISH_METHOD_ZH
+        resp = llm_call(sys_p, user_p.format(plan=plan[:8000]), max_tokens=5000)
+        out = (resp.get("choices", [{}])[0].get("message", {}).get("content", "") or "").strip()
+        if not _polish_quality_ok(out):
+            logger.warning("polish method rejected by quality gate (echo markers)")
+            return ""
+        return out
+
+    polished_intro, polished_method = "", ""
+    if not is_mock:
+        try:
+            polished_method = await _polish_method()
+            if polished_method:
+                print(f"\n=== [polish:method] ({len(polished_method)} chars) ===")
+        except Exception as e:
+            logger.warning("polish method failed: %s", e)
+        try:
+            polished_intro = await _polish_intro()
+            if polished_intro:
+                print(f"\n=== [polish:intro] ({len(polished_intro)} chars) ===")
+        except Exception as e:
+            logger.warning("polish intro failed: %s", e)
+
     def _compose_paper() -> str:
         return assemble_paper(
             problem=problem, results=results, data_analyzer=data_analyzer,
@@ -839,14 +1118,19 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
             code_path=(results.get("code") or {}).get("experiment_script", ""),
             run_id=session_id,
             language=tpl_language,
+            intro_override=polished_intro,
+            method_override=polished_method,
         )
 
     # ---- Self-review + self-refine loop ----
     from labagent_self_reviewer import SelfReviewerPlugin
     from labagent_self_refine import SelfRefinePlugin
+    from labagent_flow_reviewer import FlowReviewerPlugin
     sr = SelfReviewerPlugin(llm_call=llm_call, out_dir=out_root / "reviews")
     refine_helper = SelfRefinePlugin(llm_call=llm_call, out_dir=out_root / "refine")
+    fr = FlowReviewerPlugin(llm_call=llm_call, out_dir=out_root / "reviews")
     review_payload = None
+    flow_payload: dict | None = None
     final_audit = {}
     refine_history: list[dict] = []
     review_rounds = 0
@@ -863,9 +1147,28 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
             logger.warning("self-review failed (%s): %s", tag, e)
             return None
 
+    def _run_flow_review(tag: str, md: str) -> dict | None:
+        """Independent flow/logic audit (snags, unclear, coined terms, run-ons)."""
+        if is_mock:
+            return None
+        try:
+            payload = fr.review_flow(md, run_id=tag, output_language=tpl_language,
+                                     skeleton_briefs=tpl_skeleton)
+            (out_root / "reviews" / f"{tag}-flow.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+            n_issues = len(payload.get("issues") or [])
+            print(f"\n  🔎 flow review: score={payload.get('flow_score')} "
+                  f"issues={n_issues}")
+            return payload
+        except Exception as e:
+            logger.warning("flow review failed (%s): %s", tag, e)
+            return None
+
     paper_md = _compose_paper()
     review_payload = _run_review(session_id, paper_md)
     review_rounds += 1
+    flow_payload = _run_flow_review(f"{session_id}", paper_md)
 
     for it in range(1, 3):
         scores = (review_payload or {}).get("scores") or {}
@@ -873,7 +1176,19 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         if not scores or avg >= 3.0:
             break
         print(f"\n  ⚡ Self-refine round {it} (review avg={avg:.2f} < 3.0)")
-        code_rw, writing_rw = refine_helper.get_refine_prompts(review_payload or {}, output_language=tpl_language)
+        # Merge independent flow-review issues into the refine feedback so the
+        # rewrite addresses snag/unclear/coined-term/run-on problems too.
+        review_for_refine = dict(review_payload or {})
+        if flow_payload:
+            flow_lines = [
+                f"[flow:{it.get('type')}] {it.get('quote', '')} -> {it.get('fix', '')}"
+                for it in (flow_payload.get("issues") or [])
+            ]
+            review_for_refine["major_issues"] = (
+                list(review_for_refine.get("major_issues") or []) + flow_lines
+            )
+        code_rw, writing_rw = refine_helper.get_refine_prompts(
+            review_for_refine, output_language=tpl_language)
         results_table = data_analyzer.build_table() if data_analyzer.collected else ""
         try:
             resp = llm_call(code_rw, problem + "\n\n【真实实验结果】\n" + results_table,
@@ -891,7 +1206,8 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
                 "is_refine": True, "code": _extract_code_block(code),
             })
             exp_events.append(ev)
-            if ev.get("returncode") == 0 and _has_metric_lines(ev.get("stdout", "")):
+            if (ev.get("returncode") == 0 and _has_metric_lines(ev.get("stdout", ""))
+                    and not _looks_toy_metrics(ev.get("stdout", ""))):
                 data_analyzer._on_experiment(ev)
                 results["code"] = {
                     "step": "code", "output": code, "processed": proc,
@@ -923,6 +1239,7 @@ async def _run_pipeline(profile_path: Path, problem: str, provider: str, *,
         paper_md = _compose_paper()
         new_review = _run_review(f"{session_id}-refine{it}", paper_md)
         review_rounds += 1
+        flow_payload = _run_flow_review(f"{session_id}-refine{it}", paper_md)
         new_scores = (new_review or {}).get("scores") or {}
         new_avg = sum(new_scores.values()) / len(new_scores) if new_scores else 0
         refine_history.append({"round": it, "avg_before": avg, "avg_after": new_avg})

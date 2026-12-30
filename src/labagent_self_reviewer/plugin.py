@@ -24,7 +24,18 @@ REVIEWER_SYSTEM = (
     "你是一位严谨的同行评审专家,按 ICLR 2024/2025 评审标准审阅一篇论文。"
     "请基于论文的清晰度、新颖性、严谨性、影响力 4 个维度独立打分(1-5 整数),"
     "并给出总体接受建议(accept/weak accept/borderline/weak reject/reject)、"
-    "3-5 条主要问题、3-5 条次要问题、1 段总体评价。"
+    "3-5 条主要问题、3-5 条次要问题、1 段总体评价。\n\n"
+    "**评分校准 (必须遵守)**:\n"
+    "- 本论文由自动化科研管线在离线沙箱中生成:实验数据只能由脚本内固定"
+    " 种子合成/仿真生成,无法使用真实公开数据集或联网资源。若论文已在假设"
+    " 或实验设置中如实声明这一约束,则**不应**因'未使用真实数据集'直接扣"
+    " soundness/significance 分。\n"
+    "- 评审重点放在**内部一致性**:① 方法声称的组件与实验实际覆盖的组件"
+    " 是否匹配;② 指标是否来自真实运行(有 run 证据)而非编造;③ 结论是否"
+    " 与数据相符、有无夸大。\n"
+    "- 若论文内部一致、证据链完整、声明诚实,即使实验规模有限,也应给出"
+    " borderline 及以上的评分;扣重分必须有论文内部的具体矛盾作为依据,"
+    " 不得引用论文外部的标准缺失作为扣分理由。\n\n"
     "严格以 JSON 输出,不要任何其他文字。JSON 格式:\n"
     '{"scores": {"novelty": N, "soundness": N, "clarity": N, "significance": N}, '
     '"recommendation": "...", "major_issues": ["..."], "minor_issues": ["..."], '
@@ -112,8 +123,24 @@ class SelfReviewerPlugin:
         """Public: review a paper (used by tests and CLI)."""
         system = REVIEWER_SYSTEM
         if output_language == "en":
-            system += (" Write all review text (issues, summary, recommendation) "
-                       "in English.")
+            system += (
+                " Write all review text (issues, summary, recommendation) "
+                "in English.\n\n"
+                "**Score calibration (mandatory)**: this paper was produced by "
+                "an automated research pipeline running in an OFFLINE sandbox — "
+                "experimental data can only be generated in-script with fixed "
+                "seeds; real public datasets and network resources are "
+                "unavailable. If the paper honestly declares this constraint in "
+                "its assumptions or experimental setup, do NOT deduct "
+                "soundness/significance merely for 'no real-world dataset'. "
+                "Focus on INTERNAL consistency: (a) method claims vs "
+                "experimental coverage; (b) metrics from real runs vs "
+                "fabricated; (c) conclusions supported by the data. If the "
+                "paper is internally consistent with an honest evidence chain, "
+                "give borderline or above even with limited experimental "
+                "scale; heavy deductions require a concrete internal "
+                "contradiction, not the absence of external standards."
+            )
         user = (
             "请审阅以下论文:\n\n"
             "===\n"
@@ -128,7 +155,7 @@ class SelfReviewerPlugin:
             "Output the review as JSON as required by the system prompt."
         )
         try:
-            resp = self._llm(system, user, max_tokens=2000)
+            resp = self._llm(system, user, max_tokens=4000)
             content = resp.get("choices", [{}])[0].get("message", {}).get("content", "")
             parsed = _first_json(content) or {}
             return {

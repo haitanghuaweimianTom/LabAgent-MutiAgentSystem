@@ -32,7 +32,29 @@ def clean_body(text: str) -> str:
     # legitimate English prose mentioning "the user is ..." later on is kept.
     if any(m in body[:200] for m in ("Let me ", "The user is", "I need to")):
         return ""
-    return body
+    return _strip_meta_dialogue(body)
+
+
+# Line fragments that mark LLM meta-dialogue (conversation about the writing
+# process) as opposed to paper prose. Such lines must never reach the paper.
+_META_DIALOGUE_MARKERS = (
+    "用户要求", "用户希望", "关键约束", "不要编造", "写作决策", "写作要求",
+    "我应该", "我需要", "我会", "我需要确保", "让我", "内部对话",
+    "我们需要回答", "我们需要", "任务:", "任务：", "要求:", "要求：",
+    "可以输出", "直接输出正文", "直接输出", "保留 [n]", "保留[n]",
+    "不要解释", "不要前后缀", "不要复述", "严禁", "不得新增",
+    "user asked", "user wants", "key constraint", "I should", "I will make sure",
+    "output the body text only", "never echo", "do not fabricate",
+)
+
+
+def _strip_meta_dialogue(text: str) -> str:
+    """Remove lines where the LLM talks about the task instead of the paper."""
+    if not text:
+        return ""
+    kept = [ln for ln in text.splitlines()
+            if not any(m in ln for m in _META_DIALOGUE_MARKERS)]
+    return "\n".join(kept).strip()
 
 
 def _format_modeling(body: str, s: dict[str, str] | None = None) -> str:
@@ -91,10 +113,23 @@ def _references_from_literature(literature: list[dict], s: dict[str, str] | None
 def _setup_section(problem: str, exp_events: list[dict], data_analyzer: Any,
                    s: dict[str, str] | None = None) -> str:
     s = s or section_strings("zh")
+    is_zh = s.get("setup", "").startswith("4.")
+    data_note = (
+        "**数据与实现**：实验数据由脚本内部以固定随机种子合成/仿真生成"
+        "（离线环境，无外部数据下载）；基线与所提方法在同一脚本、同一数据"
+        "划分上运行；完整实现见附录代码。"
+        if is_zh else
+        "**Data & implementation**: all experimental data are generated "
+        "in-script from a fixed random seed (fully offline; no external "
+        "downloads). The baseline and the proposed method run in the same "
+        "script on the same data split; the full implementation is listed in "
+        "the appendix."
+    )
     lines = [
         f"## {s['setup']}", "",
         f"**{s['task']}**: {problem.strip()[:300]}", "",
         f"**Execution protocol**: {s['exec_protocol']}",
+        f"- {data_note}",
     ]
     ok = [e for e in (exp_events or []) if e.get("returncode") == 0]
     seeds = sorted({e.get("seed") for e in (exp_events or []) if e.get("seed") is not None})
@@ -149,8 +184,16 @@ def assemble_paper(
     code_path: str = "",
     run_id: str = "",
     language: str = "zh",
+    intro_override: str = "",
+    method_override: str = "",
 ) -> str:
-    """Produce a publication-shaped Markdown paper grounded in real evidence."""
+    """Produce a publication-shaped Markdown paper grounded in real evidence.
+
+    ``intro_override`` / ``method_override`` carry the LLM-polished academic
+    prose (with $...$ LaTeX math) produced by the pipeline's polish pass.
+    When present they replace the raw research-notes introduction and the
+    raw JSON/ASCII-math methodology dump, which type-set poorly.
+    """
     s = section_strings(language)
     title = problem.strip().splitlines()[0][:100].rstrip() or "LabAgent Generated Paper"
     exp_events = exp_events or []
@@ -167,31 +210,36 @@ def assemble_paper(
             if kws:
                 sections += [f"**{s['keywords']}:** {'; '.join(kws)}", ""]
 
-    # 1. Introduction
-    if "research" in results:
-        body = clean_body(results["research"].get("output", ""))
-        if body:
-            sections += [f"## {s['intro']}", "", body, ""]
+    # 1. Introduction — prefer the polished academic prose from the pipeline's
+    # polish pass; fall back to cleaned research notes, then to a bare
+    # problem statement.
+    intro_body = clean_body(intro_override)
+    if not intro_body and "research" in results:
+        intro_body = clean_body(results["research"].get("output", ""))
+    if intro_body:
+        sections += [f"## {s['intro']}", "", intro_body, ""]
+    else:
+        sections += [f"## {s['intro']}", "",
+                     f"{s['task']}: {problem.strip()[:300]}", ""]
 
     # 2. Related Work (real arxiv records)
     related, refs = _references_from_literature(literature or [], s)
     if related:
         sections += [related, ""]
 
-    # 3. Methodology
+    # 3. Methodology — authoritative source is the modeling JSON that the
+    # generated code actually implemented. Early research directions are
+    # NOT quoted here: they regularly diverge from the final model and the
+    # reviewer flags the mismatch as a major inconsistency. Prefer the
+    # polished prose (LaTeX math) over the raw JSON/ASCII-math dump.
     method_parts: list[str] = [f"## {s['method']}", ""]
-    if directions:
-        best = max(directions, key=lambda d: (
-            (d.get("novelty") or 0) + (d.get("feasibility") or 0) + (d.get("impact") or 0)
-        ))
-        method_parts.append(f"**{s['selected_direction']}**: {best.get('title', 'n/a')}")
-        method_parts.append("")
-    if "modeling" in results:
+    method_body = clean_body(method_override)
+    if not method_body and "modeling" in results:
         m = results["modeling"]
         proc = m.get("processed") or {}
-        body = _format_modeling(proc.get("formulation") or m.get("output", ""), s)
-        if body:
-            method_parts += [body, ""]
+        method_body = _format_modeling(proc.get("formulation") or m.get("output", ""), s)
+    if method_body:
+        method_parts += [method_body, ""]
     if len(method_parts) > 2:
         sections += method_parts
 

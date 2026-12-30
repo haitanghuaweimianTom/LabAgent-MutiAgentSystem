@@ -150,47 +150,57 @@ class DataAnalyzerPlugin:
             self._ctx.emit("analysis/result", ev)
 
     def build_table(self) -> str:
-        """Render accumulated runs as a markdown comparison table.
+        """Render accumulated runs as markdown comparison table(s).
 
-        The first run is treated as baseline; each subsequent run gets an
-        "improvement vs baseline" column per metric.
+        Runs are grouped by their metric-name signature so that only runs
+        measuring the same quantities are compared against each other. Within
+        a group the first run is the baseline; later runs get an
+        "improvement vs baseline" column per metric. This avoids mixing
+        incompatible metric sets into one table full of "(no base)" cells.
         """
         if not self.collected:
             return "_(no successful experiment runs)_"
         primary = [e for e in self.collected
                    if not e.get("is_seed") and not e.get("is_ablation")]
         entries = primary or self.collected
-        keys: list[str] = []
+        # Group runs by their sorted metric-key signature.
+        groups: dict[tuple, list[dict]] = {}
         for e in entries:
-            for k in e["metrics"]:
-                if k not in keys:
-                    keys.append(k)
-        if not keys:
+            sig = tuple(sorted(e["metrics"].keys()))
+            groups.setdefault(sig, []).append(e)
+        if not any(any(sig) for sig in groups):
             return "_(no metrics parsed)_"
-        baseline = entries[0]["metrics"]
-        rows = []
-        # Use the run_id as label; first run tagged baseline
-        rows.append("| run_id | " + " | ".join(keys) + " |")
-        rows.append("| --- | " + " | ".join(["---"] * len(keys)) + " |")
-        for i, entry in enumerate(entries):
-            tag = entry["run_id"] if i > 0 else f"{entry['run_id']} (baseline)"
-            cells = [tag]
-            for k in keys:
-                v = entry["metrics"].get(k)
-                if v is None:
-                    cells.append("—")
-                elif i == 0:
-                    cells.append(f"{v:g}")
-                else:
-                    base = baseline.get(k)
-                    if base is None or base == 0:
-                        cells.append(f"{v:g} (no base)")
+        blocks: list[str] = []
+        multi = len(groups) > 1
+        for gi, (sig, runs) in enumerate(groups.items()):
+            keys = list(sig)
+            if multi:
+                blocks.append(f"**Comparison group {gi + 1}** "
+                              f"(metrics: {', '.join('`' + k + '`' for k in keys)})")
+                blocks.append("")
+            baseline = runs[0]["metrics"]
+            rows = [("| run_id | " + " | ".join(keys) + " |"),
+                    ("| --- | " + " | ".join(["---"] * len(keys)) + " |")]
+            for i, entry in enumerate(runs):
+                tag = entry["run_id"] if i > 0 else f"{entry['run_id']} (baseline)"
+                cells = [tag]
+                for k in keys:
+                    v = entry["metrics"].get(k)
+                    if v is None:
+                        cells.append("—")
+                    elif i == 0:
+                        cells.append(f"{v:g}")
                     else:
-                        diff = (v - base) / abs(base) * 100
-                        sign = "+" if diff > 0 else ""
-                        cells.append(f"{v:g} ({sign}{diff:.1f}%)")
-            rows.append("| " + " | ".join(cells) + " |")
-        return "\n".join(rows)
+                        base = baseline.get(k)
+                        if base is None or base == 0:
+                            cells.append(f"{v:g}")
+                        else:
+                            diff = (v - base) / abs(base) * 100
+                            sign = "+" if diff > 0 else ""
+                            cells.append(f"{v:g} ({sign}{diff:.1f}%)")
+                rows.append("| " + " | ".join(cells) + " |")
+            blocks.append("\n".join(rows))
+        return "\n\n".join(blocks)
 
     def build_results_md(self, header: str = "## 4. Results & Analysis") -> str:
         """Render a Results section using ONLY real numbers from real runs."""
@@ -301,7 +311,7 @@ class DataAnalyzerPlugin:
             groups = {}
             for entry in self.collected:
                 rid = entry.get("run_id", "run")
-                base_id = _re.sub(r"#\d+$", "", rid)
+                base_id = re.sub(r"#\d+$", "", rid)
                 groups.setdefault(base_id, []).append(entry)
         stat_groups = {k: v for k, v in groups.items() if len(v) > 1}
         if not stat_groups:

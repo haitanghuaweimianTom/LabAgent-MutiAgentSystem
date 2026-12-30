@@ -160,6 +160,43 @@ def process_modeling(raw: str) -> dict[str, Any]:
     return {"format": "raw", "data": None, "raw": raw, "json_text": None}
 
 
+_SECTION_START_RE = re.compile(
+    r"^\s*(?:#{1,6}\s"                                       # md headings
+    r"|\*{1,3}[^*]{4,80}\*{1,3}\s*$"                          # standalone bold title
+    r"|\d{1,2}\s*[.、，]\s*\S"
+    r"|\d{1,2}\s+(?:引言|相关工作|方法|实现|实验|结果|讨论|结论"
+    r"|Introduction|Related|Method|Approach|Experiment|Result"
+    r"|Discussion|Conclusion|Implementation|Limitation))",
+)
+
+
+def _trim_abstract(text: str, max_chars: int = 1500) -> str:
+    """Cut an abstract at the first paper-body boundary.
+
+    Some models return a whole mini-paper (title + 摘要 + numbered sections)
+    with no ``# Abstract`` heading; cut at the first structural boundary so
+    only the true abstract survives, then fall back to the first paragraph if
+    the text still exceeds ``max_chars``.
+    """
+    lines = (text or "").splitlines()
+    kept: list[str] = []
+    for i, ln in enumerate(lines):
+        if i > 0 and _SECTION_START_RE.match(ln):
+            break
+        if re.match(r"^\s*(?:关键词|Keywords?)\s*[:：]", ln, re.IGNORECASE):
+            break
+        kept.append(ln)
+    out = "\n".join(kept).strip()
+    # Drop a meta opener such as "以下为您根据审稿意见重新撰写的…".
+    if out.startswith(("以下为", "以下是")):
+        idx = out.find("\n")
+        out = out[idx + 1:].strip() if idx >= 0 else ""
+    if len(out) > max_chars:
+        first_para = re.split(r"\n\s*\n", out, maxsplit=1)[0]
+        out = first_para.strip() or out[:max_chars]
+    return out
+
+
 def process_writing(raw: str) -> dict[str, Any]:
     """Process writing step output: extract Chinese sections."""
     # First strip thinking, then extract keywords from the still-intact
@@ -182,10 +219,13 @@ def process_writing(raw: str) -> dict[str, Any]:
         abstract, re.DOTALL | re.IGNORECASE,
     )
     if m and m.group(1).strip():
-        return {"format": "structured", "abstract": m.group(1).strip(),
-                "keywords": keywords, "raw": raw}
-    # And keep the 【 ... 】 section
-    abstract = _extract_chinese_sections(abstract) or abstract.strip()
+        abstract = m.group(1).strip()
+    else:
+        # And keep the 【 ... 】 section
+        abstract = _extract_chinese_sections(abstract) or abstract.strip()
+
+    # Hard truncation: an abstract must never carry a nested paper body.
+    abstract = _trim_abstract(abstract)
 
     return {
         "format": "structured",

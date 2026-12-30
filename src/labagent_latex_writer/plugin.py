@@ -137,6 +137,21 @@ def markdown_to_latex(paper_md: str, run_id: str = "run", template: str = "gener
 
     text = _FENCE_RE.sub(_save_fence, text)
 
+    # Convert display-math blocks into placeholders BEFORE any escaping. The
+    # escape pass only protects single-$ spans; a `$$...$$` or `\[...\]` block
+    # would otherwise have its LaTeX commands escaped into literal text.
+    display: list[str] = []
+
+    def _save_display(m):
+        body = (m.group("body") or "").strip()
+        display.append(body)
+        return f"\x00DISP{len(display) - 1}\x00"
+
+    text = re.sub(
+        r"\$\$\s*(?P<body>.*?)\$\$", _save_display, text, flags=re.DOTALL)
+    text = re.sub(
+        r"\\\\\[\s*(?P<body>.*?)\\\\\]", _save_display, text, flags=re.DOTALL)
+
     lines = text.splitlines()
     out: list[str] = []
     i = 0
@@ -259,7 +274,12 @@ def markdown_to_latex(paper_md: str, run_id: str = "run", template: str = "gener
         preamble_lines.append(r"\tableofcontents")
     preamble_lines.append("")
     preamble = "\n".join(preamble_lines)
-    return preamble + "\n".join(out) + "\n\\end{document}\n"
+    body_out = "\n".join(out)
+    # Restore display-math placeholders as proper LaTeX display blocks.
+    for n, body in enumerate(display):
+        body_out = body_out.replace(
+            f"\x00DISP{n}\x00", "\n\\[\n" + body + "\n\\]\n")
+    return preamble + body_out + "\n\\end{document}\n"
 
 
 class LatexWriterPlugin:

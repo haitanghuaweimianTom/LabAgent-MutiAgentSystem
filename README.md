@@ -381,6 +381,42 @@ next to the generated `.tex` before compilation.
 python scripts/labagent_run.py --profile quick --template iclr2026 --problem "your problem"
 ```
 
+## Slash Commands
+
+Paper-production workflow commands (all run on the repo root):
+
+| Command | What it does |
+| --- | --- |
+| `/goal` | Set the target venue + evaluation metrics + published-SOTA targets. Persisted to `.labagent/goal.json` and auto-injected into every pipeline run: drives topic selection, experiment design (metric coverage), template choice and SOTA-aligned review. |
+| `/literature` | arXiv literature analysis: per-paper method/limitations, cross-paper **anomalies** (contradictions, counter-intuitive results), research gaps, and an idea list where every idea carries literature evidence, a falsifiable verification design (data/baselines/metrics) and a novelty statement. Outputs `outputs/literature/<run>/ideas.md` + `ideas.json`. |
+| `/figures` | Figure-style governance: vendored `labagent.mplstyle` (CB-safe palette, 300 dpi, single-column sizing) that every figure script must apply; deterministic styling rules; audit of a run's figure scripts; curated GitHub figure-template repos for adaptation. |
+
+Design principle: the system targets a **reviewable SOTA-oriented draft** —
+structurally complete, evidence-clear, metric-honest. Venue-specific wording
+polish, typesetting and figure-style tuning happen against the chosen official
+template afterwards.
+
+```bash
+# 1. set the goal (drives every subsequent run)
+python scripts/labagent_goal.py set --venue iclr2026 \
+    --metrics "RMSE,MAE,峰值RMSE" --sota-json '{"DeepAR": {"RMSE": 1.23}}'
+
+# 2. analyse peer literature & mine ideas with evidence/verifiability/novelty
+python scripts/labagent_literature.py --topic "bike-sharing demand forecasting"
+
+# 3. one-time figure-style bootstrap; audit any run's figures
+python scripts/labagent_figures.py init
+python scripts/labagent_figures.py check outputs/<run_id>
+
+# 4. run the paper pipeline (goal + figure rules auto-injected)
+python scripts/labagent_run.py --profile quick --problem "your problem"
+```
+
+The pipeline also ships an independent **flow & logic reviewer**
+(`labagent_flow_reviewer`) that reads the draft from the top and audits
+snags (broken transitions), unclear statements, coined terms and run-on
+sentences; its issues feed the self-refine loop alongside the academic review.
+
 | Template | Vendored style files | Language |
 | --- | --- | --- |
 | `generic-cn` (default) | — | Chinese (ctexart) |

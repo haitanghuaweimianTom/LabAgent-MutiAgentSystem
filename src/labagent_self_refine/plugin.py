@@ -31,7 +31,12 @@ REFINE_CODE_SYSTEM = (
     "3. 代码末尾用 print 输出 `metric_name: value` 格式的关键指标\n"
     "4. 必须包含 `if __name__ == \"__main__\":` 块\n"
     "5. 直接使用真实数据集(见下方数据集信息)\n"
-    "6. 确保代码完整可运行,不要截断"
+    "6. 确保代码完整可运行,不要截断\n"
+    "7. **离线红线**:运行环境无网络,严禁 urllib/requests 下载外部数据;"
+    "数据一律在脚本内用固定种子生成,或读取 pilot_data 本地文件\n"
+    "8. **反偷懒红线**:严禁输出占位符/玩具指标(如对 1..N 求和);"
+    "指标必须来自对建模方案中具体模型的真实计算,且每个指标与"
+    "审稿人指出的问题一一对应"
 )
 
 REFINE_WRITING_SYSTEM = (
@@ -56,7 +61,14 @@ REFINE_CODE_SYSTEM_EN = (
     "3. Print key metrics as `metric_name: value` lines at the end\n"
     "4. Include an `if __name__ == \"__main__\":` block\n"
     "5. Use the real dataset directly (see the dataset information below)\n"
-    "6. The code must be complete and runnable, never truncated"
+    "6. The code must be complete and runnable, never truncated\n"
+    "7. **Offline red line**: the runtime has no network access — NEVER "
+    "download external data via urllib/requests; generate all data in-script "
+    "with a fixed seed or read local files under pilot_data/\n"
+    "8. **Anti-laziness red line**: never output placeholder/toy metrics "
+    "(e.g. summing 1..N); metrics must come from actually computing the model "
+    "described in the modelling plan, and each metric must address one of the "
+    "reviewer's issues"
 )
 
 REFINE_WRITING_SYSTEM_EN = (
